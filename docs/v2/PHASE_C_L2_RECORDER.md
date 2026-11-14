@@ -129,3 +129,76 @@ these numbers, a 7-day run is possible on C: for at most 2 pairs at moderate rat
 - **Unsupported venues.** arcus / risex REST book formats, the tradexyz subscribe spelling
   and the lighter time unit are UNVERIFIED or NOT STATED.
 - **Checksums.** No venue checksum is verified.
+
+## Security gates (V3 phase C2)
+
+### Storage path
+
+`check_root` refuses, **on the string, before any filesystem call**:
+- anything but `C:\…` or `\\?\C:\…`;
+- UNC (`\\server`, `\\?\UNC\…`), device (`\\.\…`), volume GUID and `GLOBALROOT` paths;
+- drive-relative paths (`C:x`);
+- any `:` after the drive (alternate data stream or a second drive);
+- reserved device names (CON, NUL, COM0–9, LPT0–9, CONIN$, …);
+- a NUL character.
+
+`..` is normalized and cannot leave `C:\`.
+
+**Reparse points.** With the filesystem, on C: only and with `lstat` (nothing is ever
+followed), every existing component of the root and every entry inside it must not be a
+reparse point: junction, symlink or mount point. This is checked:
+- at construction;
+- after the recorder created its folders;
+- before **every new segment** is opened.
+
+A junction planted while recording stops the store, fail-closed and without writing into
+it. The store must also sit on the C: volume (same `st_dev`).
+
+**Tests.** They run under a guard that fails if any filesystem call names a path outside
+C:. Junctions are created C: → C: only. The symlink test is skipped when the user may not
+create symlinks; it was skipped here. Residual risk: a race between the check and the
+open of a segment (TOCTOU), narrowed by re-checking at every segment open.
+
+### LIVE provenance trust model
+
+A session's declared `source` can only LOWER the label. A session that declares
+`LIVE_PUBLIC_READONLY` is RECORDED only if the verifier, rebuilding the evidence from the
+records themselves, finds all of the following:
+
+| item | how it is produced | how it is checked |
+|---|---|---|
+| chain | every record carries `h = sha256(prev_h ‖ canonical record)`, from a per-session genesis | recomputed; a consistent rewrite of a segment *and* its manifest sha, or a deleted record → CHAIN_BROKEN → store FAILED |
+| seal | `session_end` carries HMAC-SHA256(owner key `NB_V3_L2_ATTEST_KEY`, session ‖ chain head) | recomputed with the key; absent → EVIDENCE_MISSING seal |
+| code | sha256 of l2_recorder / l2_book / network_policy / ws_readonly and the git HEAD, computed **by the store**, not passed by the caller | all present |
+| adapter | the adapter's NAME, VERSION and the sha256 of its source file, computed by the store from the module | must be in `v2/l2_approved_adapters.json` (an owner-reviewed commit; **empty today**) |
+| endpoints | the connect record's URL | must equal the `v2/ws_readonly.VENUES` URL of that venue (tradexyz → Hyperliquid) |
+| transport | the connect record's TLS peer certificate sha256 (and server Date header) | present for every endpoint |
+| subscriptions | — | the first book event of every market follows a connect of its venue and is a snapshot |
+| clock | the header's measured clock: synced, offset_s, method | \|offset\| ≤ 0.25 s |
+| instruments | the registry snapshot, written by the store | every instrument verified, with evidence |
+| venue_time | — | per venue, median(receive − venue time) ≤ 2 s and none earlier than −0.3 s; a venue without venue time (lighter) is UNVERIFIABLE, which blocks RECORDED |
+
+**Threat model.** The goal is to stop data being mislabelled (MOCK, replayed fixtures,
+edited files or wrong endpoints presented as live). A process holding the owner's key and
+an approved adapter could still forge a session; that is outside this model.
+
+### Book reconstruction (defects fixed here, each reproduced first)
+
+| defect | fix |
+|---|---|
+| a malformed book frame crashed the replay | `MalformedFrame`; the market's book is invalidated (FRAME_MALFORMED) |
+| a non-JSON frame was only counted | it also invalidates its market (FRAME_UNPARSEABLE) |
+| negative / NaN / inf / zero levels were accepted | BOOK_INVALID_LEVEL → resync |
+| a delta without a sequence number was applied | SEQUENCE_MISSING → resync |
+| an older PREV_SEQ snapshot replaced a newer book | STALE_SNAPSHOT_IGNORED (by seq) |
+| a SNAPSHOT_ONLY snapshot without a time was accepted | SNAPSHOT_TIME_UNKNOWN → resync |
+| a checksum in a frame looked like a verified one | kept as `checksum_raw`; the view says `checksum: NOT_AVAILABLE`, `checksum_in_frame_unverified: true` |
+
+### Simulated fills
+
+Every grid fill, tranche, result and RECORDED metric carries
+`execution = SIMULATED_PAPER_FILL` and `fill_basis = DEPTH_WALK_ON_OBSERVED_BOOK`.
+- The label says "SIMULATED fills (not exchange executions)".
+- No order, trade, transaction or confirmation field exists.
+- A fill computed from a real recorded book is still only a simulation: queue position,
+  hidden liquidity, other traders and venue rejections are not modelled.

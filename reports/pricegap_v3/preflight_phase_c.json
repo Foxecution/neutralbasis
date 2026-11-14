@@ -1,6 +1,6 @@
 {
  "label": "Phase C preflight (read-only local checks; no network)",
- "at": "2026-11-14T15:18:38+00:00",
+ "at": "2026-11-14T15:39:24+00:00",
  "clock": {
   "offset_s": null,
   "offset_note": "UNKNOWN: measuring the offset needs an NTP query (network), not done in this phase",
@@ -25,7 +25,7 @@
    },
    "C:\\Users\\W10\\nb-verify": {
     "gb": 0.03,
-    "files": 2981
+    "files": 3007
    },
    "C:\\Users\\W10\\nb-pilot-loose": {
     "gb": 5.68,

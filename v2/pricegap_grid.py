@@ -79,6 +79,14 @@ INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 INSUFFICIENT_HISTORY = "INSUFFICIENT_HISTORY"
 EXECUTABLE = ("executable_l2", "executable_bbo")
 EPS = 1e-12
+# Every fill here is a PAPER simulation: a depth walk on an OBSERVED (recorded or MOCK)
+# book. It is never an order, an execution or a trade on a venue, and is labelled so in
+# every fill, tranche, result and metric.
+SIMULATED_EXECUTION = "SIMULATED_PAPER_FILL"
+FILL_BASIS = "DEPTH_WALK_ON_OBSERVED_BOOK"
+SIMULATION_NOTE = ("simulated fills on observed books; not exchange executions (queue "
+                   "position, hidden liquidity, other traders and venue rejections are "
+                   "not modelled)")
 
 PENDING, PARTIALLY_FILLED, FILLED = "PENDING", "PARTIALLY_FILLED", "FILLED"
 EXITING, EXIT_INCOMPLETE, RECOVERY = "EXITING", "EXIT_INCOMPLETE", "RECOVERY"
@@ -462,7 +470,8 @@ class Grid:
             pos[0] = max(0.0, pos[0] - got)
         tr.fills.append(dict(role=role, leg=leg, venue=v, side=side, qty=got, px=px,
                              sent=o["sent"], at=t, book_ts=b.get("received"), fee=fee,
-                             slippage=slip))
+                             slippage=slip, execution=SIMULATED_EXECUTION,
+                             fill_basis=FILL_BASIS))
         self.log(t, "FILL", tr, role=role, venue=v, qty=got, px=px)
         return got, None
 
@@ -641,7 +650,8 @@ class Grid:
     def tranche_dict(self, t):
         rem = t.remaining()
         return dict(
-            id=t.tranche_id, level=t.level_index, long=t.long_v, short=t.short_v,
+            id=t.tranche_id, execution=SIMULATED_EXECUTION, level=t.level_index,
+            long=t.long_v, short=t.short_v,
             qty=t.qty, status=t.status, outcome=t.outcome, exit_reason=t.exit_reason,
             is_win=t.is_win, history=[list(h) for h in t.history], remaining=rem,
             unhedged_qty=rem["long"] - rem["short"],
@@ -669,8 +679,11 @@ class Grid:
         out = dict(
             provenance=self.provenance,
             status="OK" if self.provenance == RECORDED else INSUFFICIENT_EVIDENCE,
-            label=("RECORDED synchronized L2 replay" if self.provenance == RECORDED else
-                   "NOT A BACKTEST: %s data; mechanics only" % self.provenance),
+            execution=SIMULATED_EXECUTION, simulation_note=SIMULATION_NOTE,
+            label=("RECORDED synchronized L2 replay; SIMULATED fills (not exchange "
+                   "executions)" if self.provenance == RECORDED else
+                   "NOT A BACKTEST: %s data; mechanics only; SIMULATED fills"
+                   % self.provenance),
             tranches=[self.tranche_dict(t) for t in self.tranches],
             rejections=dict(self.rejections), level_log=self.level_log[-50:],
             counts=dict(attempts=attempts, by_status=by_status,
@@ -697,6 +710,7 @@ class Grid:
                 peak = max(peak, cum)
                 mdd = min(mdd, cum - peak)
             out["metrics"] = dict(
+                execution=SIMULATED_EXECUTION, basis=SIMULATION_NOTE,
                 strategy_trades=len(strat), expectancy=sum(nets) / len(nets),
                 total_net=sum(nets), profit_factor=gains / losses if losses else None,
                 max_drawdown=mdd, wins=sum(t.is_win for t in strat),

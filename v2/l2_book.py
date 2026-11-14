@@ -27,6 +27,8 @@ every book carries checksum="NOT_AVAILABLE".
 Book status: NO_SNAPSHOT -> VALID -> RESYNC_NEEDED (gap, crossed, unexpected delta,
 reconnect, restart, clock jump) -> VALID again only on a fresh snapshot.
 """
+import math
+
 PREV_SEQ, SNAPSHOT_ONLY = "PREV_SEQ", "SNAPSHOT_ONLY"
 SEQ_MODEL = dict(txflow=PREV_SEQ, lighter_rh=PREV_SEQ, hyperliquid=SNAPSHOT_ONLY,
                  tradexyz=SNAPSHOT_ONLY)
@@ -34,6 +36,13 @@ BOOK_CHANNELS = dict(txflow="l2BookDepth", hyperliquid="l2Book", tradexyz="l2Boo
                      lighter_rh="order_book")
 
 NO_SNAPSHOT, VALID, RESYNC_NEEDED = "NO_SNAPSHOT", "VALID", "RESYNC_NEEDED"
+# No venue checksum is verified (formats not documented / not implemented). A checksum a
+# frame carries is kept raw as `checksum_raw` and flagged, never reported as verified.
+CHECKSUM_STATE = "NOT_AVAILABLE"
+
+
+class MalformedFrame(ValueError):
+    """A book frame whose fields cannot be read: the caller must invalidate the book."""
 
 
 def _lv(xs, p="px", s="sz"):
@@ -42,9 +51,15 @@ def _lv(xs, p="px", s="sz"):
 
 # ------------------------------------------------------------------ normalizers
 def normalize(venue, msg):
-    """Raw decoded frame -> list of book events (possibly empty). Pure."""
+    """Raw decoded frame -> list of book events (possibly empty). Pure. A frame of a
+    book channel whose fields cannot be read raises MalformedFrame."""
     f = NORMALIZERS.get(venue)
-    return f(msg) if f else []
+    if not f:
+        return []
+    try:
+        return f(msg)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError) as ex:
+        raise MalformedFrame("%s: %s: %s" % (venue, type(ex).__name__, ex))
 
 
 def _txflow(msg):
@@ -56,7 +71,7 @@ def _txflow(msg):
     return [dict(market=market, kind="snapshot" if d.get("type") == "snapshot" else "delta",
                  seq=d.get("seq"), prev_seq=d.get("prevSeq"),
                  source_ts=d["time"] / 1000.0 if d.get("time") is not None else None,
-                 bids=_lv(lv[0]), asks=_lv(lv[1]))]
+                 bids=_lv(lv[0]), asks=_lv(lv[1]), checksum_raw=d.get("checksum"))]
 
 
 def _hyperliquid(msg):
@@ -101,8 +116,10 @@ class L2Book:
         self.why = None if self.model else "UNSUPPORTED_VENUE"
         self.updated = None               # receive time of the last applied event
         self.since = None                 # receive time of the snapshot it rests on
+        self.checksum_in_frame = False
         self.counts = dict(snapshots=0, deltas=0, gaps=0, crossed=0, duplicates=0,
-                           stale=0, unexpected_delta=0, ignored_no_snapshot=0, resyncs=0)
+                           stale=0, unexpected_delta=0, ignored_no_snapshot=0, resyncs=0,
+                           invalid_levels=0, seq_missing=0, untimed=0)
 
     def invalidate(self, why):
         if self.status == VALID:
@@ -113,9 +130,20 @@ class L2Book:
         """Apply one normalized event received at `received`; returns a status word."""
         if self.model is None:
             return "UNSUPPORTED_VENUE"
+        bad = self._bad_levels(ev, ev["kind"] == "snapshot")
+        if bad:
+            self.counts["invalid_levels"] += 1
+            self.invalidate("BOOK_INVALID_LEVEL %s" % (bad,))
+            return "BOOK_INVALID_LEVEL"
+        if ev.get("checksum_raw") is not None:
+            self.checksum_in_frame = True
         if ev["kind"] == "snapshot":
-            if (self.status == VALID and self.source_ts is not None and
-                    ev.get("source_ts") is not None and ev["source_ts"] < self.source_ts):
+            if self.model == SNAPSHOT_ONLY and ev.get("source_ts") is None:
+                # a full snapshot without a time cannot be ordered against the last one
+                self.counts["untimed"] += 1
+                self.invalidate("SNAPSHOT_TIME_UNKNOWN")
+                return "SNAPSHOT_TIME_UNKNOWN"
+            if self.status == VALID and self._older(ev):
                 self.counts["stale"] += 1
                 return "STALE_SNAPSHOT_IGNORED"   # never replace a newer book
             self.bids, self.asks = dict(ev["bids"]), dict(ev["asks"])
@@ -133,7 +161,11 @@ class L2Book:
             self.counts["ignored_no_snapshot"] += 1
             return "IGNORED_NO_SNAPSHOT"
         seq, prev = ev.get("seq"), ev.get("prev_seq")
-        if seq is not None and self.seq is not None and seq <= self.seq:
+        if seq is None:
+            self.counts["seq_missing"] += 1
+            self.invalidate("SEQUENCE_MISSING")
+            return "SEQUENCE_MISSING"
+        if self.seq is not None and seq <= self.seq:
             self.counts["duplicates"] += 1
             return "DUPLICATE_IGNORED"
         if prev is None or prev != self.seq:
@@ -152,6 +184,26 @@ class L2Book:
         self.updated = received
         self.counts["deltas"] += 1
         return self._check()
+
+    def _older(self, ev):
+        """True when a snapshot is older than the valid book (by sequence for PREV_SEQ
+        feeds, by venue time otherwise)."""
+        if self.model == PREV_SEQ and ev.get("seq") is not None and self.seq is not None:
+            return ev["seq"] < self.seq
+        return (self.source_ts is not None and ev.get("source_ts") is not None and
+                ev["source_ts"] < self.source_ts)
+
+    @staticmethod
+    def _bad_levels(ev, snapshot):
+        """A level must have a finite positive price and a finite size: > 0 in a
+        snapshot, >= 0 in a delta (0 removes the level)."""
+        for side in ("bids", "asks"):
+            for px, sz in ev.get(side) or []:
+                if not (math.isfinite(px) and px > 0 and math.isfinite(sz)):
+                    return (side, px, sz)
+                if sz < 0 or (snapshot and sz == 0):
+                    return (side, px, sz)
+        return None
 
     def _check(self):
         if not self.bids or not self.asks:
@@ -173,4 +225,5 @@ class L2Book:
                     asks=sorted(self.asks.items())[:depth], received=as_of,
                     ts=self.source_ts, kind="executable_l2", seq=self.seq,
                     continuity="CONTINUOUS" if self.model == PREV_SEQ else "SNAPSHOT",
-                    checksum="NOT_AVAILABLE")
+                    checksum=CHECKSUM_STATE,
+                    checksum_in_frame_unverified=self.checksum_in_frame)

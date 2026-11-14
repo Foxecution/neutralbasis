@@ -44,7 +44,9 @@ class FailureInjectionTests(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
-    @unittest.skipUnless(STREAMS, "saved stream absent")
+    @unittest.skipUnless(STREAMS and paths.source_db_tests_allowed(),
+                         "saved stream absent, or source-DB tests not opted in "
+                         "(closes_db() reads the pilot DB; NB_V2_SOURCE_DB_TESTS=1)")
     def test_guard_never_refuses_a_fill_on_the_recorded_stream(self):
         """OBSERVED: the ESTIMATED replay of the rescued Phase 8 stream books no
         FILL_GUARD refusal (the guard only stops pathological books)."""

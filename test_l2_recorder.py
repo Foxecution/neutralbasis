@@ -214,7 +214,7 @@ class DiskTests(unittest.TestCase):
     def test_a_write_error_stops_the_store_fail_closed(self):
         e = Env(self)
         e.store.start(SYNCED)
-        with mock.patch.object(e.store.rec, "record",
+        with mock.patch.object(e.store.rec, "_write",
                                side_effect=OSError(28, "No space left on device")):
             self.assertFalse(e.store.frame(*TX, tx_snap(1, T0)))
         self.assertIn("WRITE_ERROR", e.store.failed)
@@ -333,12 +333,15 @@ class ReplayTests(unittest.TestCase):
 
 class ProvenanceRuleTests(unittest.TestCase):
     def report(self, status="OK", source=l2r.LIVE_SOURCE, clock=SYNCED):
+        # the evidence is the in-memory example (rule test only; never a store)
         return dict(status=status, sessions={"S1": dict(header=dict(source=source,
                                                                     clock=clock),
-                                                        ended=True)})
+                                                        ended=True,
+                                                        evidence=l2r.example_complete_evidence())})
 
     def test_every_condition_is_required(self):
-        ok = l2r.run_provenance(self.report(), None, 0.95, 0.9)
+        ok = l2r.run_provenance(self.report(), None, 0.95, 0.9,
+                                approved={l2r.EXAMPLE_ADAPTER_SHA})
         self.assertEqual(ok, (l2r.RECORDED, []))
         cases = [(self.report(status="DEGRADED"), None, 0.95, "STORE_DEGRADED"),
                  (self.report(source=l2r.MOCK_SOURCE), None, 0.95, "SOURCE_MOCK"),
@@ -350,7 +353,8 @@ class ProvenanceRuleTests(unittest.TestCase):
                   "IDENTITY_FIELD_UNKNOWN multiplier"),
                  (self.report(), None, 0.5, "COVERAGE 0.5 < 0.9")]
         for rep, pair, cov, why in cases:
-            label, reasons = l2r.run_provenance(rep, pair, cov, 0.9)
+            label, reasons = l2r.run_provenance(rep, pair, cov, 0.9,
+                                                approved={l2r.EXAMPLE_ADAPTER_SHA})
             self.assertEqual(label, l2r.DEGRADED, why)
             self.assertIn(why, reasons)
 

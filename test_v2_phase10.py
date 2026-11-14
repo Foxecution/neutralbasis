@@ -241,7 +241,9 @@ class TxFlowFundingTests(unittest.TestCase):
             txflow.market_history_from_account([])
 
 
-@unittest.skipUnless(paths.pilot_db().exists(), "pilot DB not on this machine")
+@unittest.skipUnless(paths.pilot_db().exists() and paths.source_db_tests_allowed(),
+                     "pilot DB absent, or source-DB tests not opted in "
+                     "(NB_V2_SOURCE_DB_TESTS=1)")
 class PortableDataTests(unittest.TestCase):
     def test_closes_export_equals_the_db(self):
         from tools import v2_export_closes

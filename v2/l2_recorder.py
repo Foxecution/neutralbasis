@@ -44,11 +44,15 @@ connection (a quiet market sends no deltas, but a live, unbroken stream means th
 has not changed).
 """
 import collections
+import datetime
 import hashlib
+import hmac
 import json
 import math
+import ntpath
 import os
 import shutil
+import stat
 import time
 import zlib
 from dataclasses import dataclass
@@ -71,20 +75,85 @@ class IntegrityError(RuntimeError):
     pass
 
 
-def check_root(root):
-    """Refuse anything but an absolute C: path (Windows) on the STRING alone."""
+RESERVED_NAMES = ({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} |
+                  {"%s%s" % (p, i) for p in ("COM", "LPT") for i in
+                   list("0123456789") + ["\u00b9", "\u00b2", "\u00b3"]})
+REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def check_root(root, fs=True):
+    """The store root, refused unless it is a plain directory path on C:.
+
+    1 on the STRING, before any filesystem call: absolute "C:\\..." (or the long form
+      "\\\\?\\C:\\..."); no UNC, device ("\\\\.\\"), volume GUID or GLOBALROOT path; no ':'
+      after the drive (an alternate data stream or a second drive); no reserved device
+      name (CON, NUL, COM1, ...); no NUL character. ".." is normalized and cannot leave
+      C:\\.
+    2 with fs=True, on C: only and without following anything (lstat): no component of
+      the path and nothing inside an existing root may be a reparse point (junction,
+      symlink, mount point): its target is never followed, so another disk is never
+      touched, not even for metadata.
+    Returns the normalized path string."""
     s = str(root)
-    if os.name == "nt":
+    if "\x00" in s:
+        raise ValueError("ROOT_NUL_CHARACTER: %r" % s)
+    if os.name != "nt":
+        if not s.startswith("/"):
+            raise ValueError("ROOT_NOT_ABSOLUTE: %r" % s)
+        norm = os.path.normpath(s)
+    else:
         n = s.replace("/", "\\")
         if n.startswith("\\\\?\\"):
             n = n[4:]
         if len(n) < 3 or n[1:3] != ":\\":
-            raise ValueError("ROOT_NOT_ABSOLUTE: %r (a relative path may land on E:)" % s)
+            raise ValueError("ROOT_NOT_ABSOLUTE: %r (UNC, device, volume or relative paths "
+                             "are refused; a relative path may land on E:)" % s)
         if n[0].lower() != "c":
             raise ValueError("ROOT_DRIVE_REFUSED: %r (only C:; D:/E: are a failing disk)" % s)
-    elif not s.startswith("/"):
-        raise ValueError("ROOT_NOT_ABSOLUTE: %r" % s)
-    return s
+        rest = n[3:]
+        if ":" in rest:
+            raise ValueError("ROOT_COLON_IN_PATH: %r (alternate stream or drive)" % s)
+        for part in rest.split("\\"):
+            stem = part.split(".")[0].rstrip(" ").upper()
+            if stem in RESERVED_NAMES:
+                raise ValueError("ROOT_RESERVED_NAME: %r (%s)" % (s, part))
+        norm = ntpath.normpath(n)
+        if not norm.lower().startswith("c:\\"):
+            raise ValueError("ROOT_DRIVE_REFUSED after normalization: %r" % s)
+    if fs:
+        _no_reparse(norm)
+    return norm
+
+
+def _is_reparse(st):
+    return bool(getattr(st, "st_file_attributes", 0) & REPARSE) or \
+        stat.S_ISLNK(st.st_mode)
+
+
+def _no_reparse(path):
+    """lstat every existing component from the drive down, then every entry inside an
+    existing root (never following a link). Raises ValueError on a reparse point."""
+    p = Path(path)
+    chain = list(reversed(p.parents))[1:] + [p]          # skip the drive root itself
+    for c in chain:
+        try:
+            st = os.lstat(str(c))
+        except FileNotFoundError:
+            return                                       # the rest is created by us
+        if _is_reparse(st):
+            raise ValueError("REPARSE_POINT: %s (junction / symlink / mount point; its "
+                             "target is not followed)" % c)
+    _scan(str(p))
+
+
+def _scan(d):
+    with os.scandir(d) as it:
+        for e in it:
+            st = e.stat(follow_symlinks=False)
+            if _is_reparse(st):
+                raise ValueError("REPARSE_POINT: %s inside the store" % e.path)
+            if stat.S_ISDIR(st.st_mode):
+                _scan(e.path)
 
 
 # ------------------------------------------------------------------ instruments
@@ -133,6 +202,76 @@ class Registry:
         return None
 
 
+# ------------------------------------------------------------------ attestation
+REPO = Path(__file__).resolve().parent.parent
+CODE_FILES = ("v2/l2_recorder.py", "v2/l2_book.py", "v2/network_policy.py",
+              "v2/ws_readonly.py")
+ATTEST_ENV = "NB_V3_L2_ATTEST_KEY"
+APPROVED_FILE = REPO / "v2" / "l2_approved_adapters.json"
+
+
+def genesis(session):
+    return hashlib.sha256(("NB-L2-CHAIN|%s" % session).encode()).hexdigest()
+
+
+def chain_hash(prev, rec):
+    body = {k: v for k, v in rec.items() if k != "h"}
+    return hashlib.sha256((prev + json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                             default=str)).encode()).hexdigest()
+
+
+def seal_of(key, session, head):
+    return hmac.new(key.encode(), ("%s|%s" % (session, head)).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _sha_file(p):
+    try:
+        return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def git_head():
+    """The checked-out commit, read from .git files (no git command)."""
+    g = REPO / ".git"
+    try:
+        head = (g / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref: "):
+            return dict(ref=None, sha=head)
+        ref = head[5:]
+        if (g / ref).exists():
+            return dict(ref=ref, sha=(g / ref).read_text(encoding="utf-8").strip())
+        packed = g / "packed-refs"
+        if packed.exists():
+            for line in packed.read_text(encoding="utf-8").splitlines():
+                if line.endswith(" " + ref):
+                    return dict(ref=ref, sha=line.split()[0])
+        return dict(ref=ref, sha=None)
+    except OSError:
+        return None
+
+
+def code_attestation():
+    """Computed by the store itself, never taken from the caller."""
+    return dict(files={f: _sha_file(REPO / f) for f in CODE_FILES}, git_head=git_head())
+
+
+def adapter_attestation(adapter):
+    """An adapter is a module (or object) with NAME, VERSION and a source file; its code
+    hash is computed here from that file, so a caller cannot simply state it."""
+    f = getattr(adapter, "__file__", None) or getattr(type(adapter), "__module__", None)
+    return dict(name=getattr(adapter, "NAME", None), version=getattr(adapter, "VERSION", None),
+                file=str(f) if f else None, code_sha256=_sha_file(f) if f else None)
+
+
+def load_approved(path=APPROVED_FILE):
+    try:
+        return set(json.loads(Path(path).read_text(encoding="utf-8")).get("approved") or [])
+    except (OSError, ValueError):
+        return set()
+
+
 # ------------------------------------------------------------------ store
 class L2Store:
     def __init__(self, root, registry, source=MOCK_SOURCE, quota_bytes=8 * 1024 ** 3,
@@ -140,7 +279,7 @@ class L2Store:
                  segment_seconds=3600.0, retention_days=None, clock=time.time,
                  mono=time.monotonic, disk_usage=shutil.disk_usage, live_approved=False,
                  environ=None, session_id=None, quota_check_every=1000):
-        check_root(root)
+        root = check_root(root)                       # string + reparse checks
         env = os.environ if environ is None else environ
         if source != MOCK_SOURCE:
             if source != LIVE_SOURCE:
@@ -150,6 +289,7 @@ class L2Store:
                                       "(live_approved=True and %s=1)" % LIVE_ENV)
         self.registry, self.source = registry, source
         self.clock, self.mono = clock, mono
+        self.attest_key = env.get(ATTEST_ENV)
         self.quota, self.retention_days = quota_bytes, retention_days
         self.quota_check_every = max(1, int(quota_check_every))
         self.rec = v2_recorder.Recorder(root, registry.wanted, min_free_bytes=min_free_bytes,
@@ -157,7 +297,11 @@ class L2Store:
                                         segment_seconds=segment_seconds, clock=clock,
                                         disk_usage=disk_usage)
         self.root = self.rec.root
+        _no_reparse(str(self.root))                   # again, after the folders exist
+        if os.name == "nt" and os.stat(str(self.root)).st_dev != os.stat("C:\\").st_dev:
+            raise ValueError("ROOT_NOT_ON_C_VOLUME: %s" % self.root)
         self.session = session_id or "S%d" % int(clock() * 1000)
+        self.head = genesis(self.session)
         self.n = 0
         self.failed = None
         self.quota_hit = False
@@ -195,7 +339,7 @@ class L2Store:
         except OSError:
             self.stats["gap_write_failed"] += 1
 
-    def _fail(self, why, ex):
+    def _fail(self, why, ex, gap=True):
         """Any write error stops this store for good (fail-closed): a restart with a
         new L2Store recovers and verifies the segments."""
         self.failed = "%s: %s" % (why, ex)
@@ -204,7 +348,8 @@ class L2Store:
             self.rec.rotate()
         except OSError:
             pass
-        self._safe_gap("WRITE_ERROR (recorder stopped): %s" % ex)
+        if gap:
+            self._safe_gap("%s (recorder stopped): %s" % (why, ex))
 
     # -- writes ----------------------------------------------------------------------
     def _common(self):
@@ -215,6 +360,15 @@ class L2Store:
         if self.failed:
             self.stats["refused_failed"] += 1
             return False
+        if self.rec.fh is None:
+            # a new segment is about to be opened: nothing in the store may have become
+            # a junction / symlink since the last check (no gap is written: the store
+            # itself is no longer trusted)
+            try:
+                _no_reparse(str(self.root))
+            except ValueError as ex:
+                self._fail("REPARSE_POINT", ex, gap=False)
+                return False
         if not self._quota_ok():
             self.stats["refused_quota"] += 1
             return False
@@ -226,34 +380,56 @@ class L2Store:
         self.stats["written" if ok else "refused_recorder"] += 1
         return ok
 
-    def _meta(self, kind, venue=None, payload=None):
-        rec = dict(schema=RAW_SCHEMA, kind=kind, venue=venue, received=self.clock(),
-                   payload=payload or {}, **self._common())
-        return self._guarded(lambda: self.rec._write(rec))
+    def _emit(self, rec):
+        """Write one record chained to the previous one of this session."""
+        rec["h"] = chain_hash(self.head, rec)
 
-    def start(self, clock_status):
-        """Session header. clock_status: dict(synced=bool, offset_s=float|None,
-        source=str), as measured by the preflight before recording."""
+        def write():
+            ok = self.rec._write(rec)
+            if ok:
+                self.head = rec["h"]
+            return ok
+        return self._guarded(write)
+
+    def _meta(self, kind, venue=None, payload=None):
+        return self._emit(dict(schema=RAW_SCHEMA, kind=kind, venue=venue,
+                               received=self.clock(), payload=payload or {},
+                               **self._common()))
+
+    def start(self, clock_status, adapter=None):
+        """Session header. clock_status: dict(synced, offset_s, method), as measured
+        before recording. The code hashes, git head, instrument snapshot and adapter code
+        hash are computed HERE, never taken from the caller."""
+        inst = [dict(i.__dict__) for k, i in sorted(self.registry.items.items())
+                if i.verified]
         return self._meta("session_start", payload=dict(
             source=self.source, clock=dict(clock_status or {}), schema=RAW_SCHEMA,
             quota_bytes=self.quota, wanted=sorted("%s|%s" % k for k in
-                                                  self.registry.wanted())))
+                                                  self.registry.wanted()),
+            code=code_attestation(), instruments=inst,
+            adapter=adapter_attestation(adapter) if adapter is not None else None))
 
     def frame(self, venue, market, text):
         """One raw frame exactly as received (text). Unverified instrument -> refused."""
         if (venue, str(market)) not in self.registry.wanted():
             self.stats["refused_unverified"] += 1
             return False
-        ids = self._common()
-        return self._guarded(lambda: self.rec.record("raw_frame", venue, str(market),
-                                                     dict(frame=text), **ids))
+        return self._emit(dict(schema=RAW_SCHEMA, kind="raw_frame", venue=venue,
+                               asset=str(market), received=self.clock(), source_ts=None,
+                               payload=dict(frame=text), **self._common()))
 
-    def connection(self, kind, venue, detail=None):
+    def connection(self, kind, venue, detail=None, endpoint=None, transport=None):
+        """connect records carry the endpoint URL and transport evidence (e.g. the TLS
+        peer certificate sha256 and the server Date header) for the provenance check."""
         assert kind in ("connect", "disconnect", "subscribe", "resubscribe")
-        return self._meta(kind, venue=venue, payload=dict(detail=detail))
+        return self._meta(kind, venue=venue, payload=dict(detail=detail, endpoint=endpoint,
+                                                          transport=transport))
 
     def stop(self):
-        ok = self._meta("session_end", payload=dict(stats=dict(self.stats)))
+        pay = dict(stats=dict(self.stats))
+        if self.attest_key:
+            pay["seal"] = seal_of(self.attest_key, self.session, self.head)
+        ok = self._meta("session_end", payload=pay)
         try:
             self.rec.close()
         except OSError as ex:
@@ -328,12 +504,101 @@ def _manifest(root):
     return entries, torn
 
 
+MAX_APPARENT_LATENCY_S = 2.0
+ENDPOINT_VENUE = dict(tradexyz="hyperliquid")       # tradeXYZ is served by Hyperliquid's WS
+
+
+class _Audit:
+    """Evidence of one session, rebuilt by the verifier from the records themselves."""
+
+    def __init__(self, sid, header):
+        self.sid, self.header = sid, header or {}
+        self.prev = genesis(sid)
+        self.chain_ok, self.broken_at, self.records = True, None, 0
+        self.ended, self.seal = False, None
+        self.endpoints, self.transport, self.connected = {}, {}, set()
+        self.first_book = {}
+        self.lat = collections.defaultdict(list)
+        self.no_ts = set()
+
+    def add(self, r):
+        if r.get("kind") == "session_end":
+            self.ended = True
+            seal = (r.get("payload") or {}).get("seal")
+            key = os.environ.get(ATTEST_ENV)
+            if seal is not None:
+                self.seal = bool(key) and hmac.compare_digest(
+                    str(seal), seal_of(key, self.sid, self.prev))
+        h = chain_hash(self.prev, r)
+        if r.get("h") != h and self.chain_ok:
+            self.chain_ok, self.broken_at = False, r.get("n")
+        self.prev = r.get("h") or h
+        self.records += 1
+        kind, venue = r.get("kind"), r.get("venue")
+        p = r.get("payload") or {}
+        if kind == "connect":
+            self.connected.add(venue)
+            if p.get("endpoint"):
+                self.endpoints[venue] = p["endpoint"]
+            self.transport[venue] = p.get("transport")
+        elif kind == "disconnect":
+            self.connected.discard(venue)
+        elif kind == "raw_frame":
+            try:
+                evs = l2_book.normalize(venue, json.loads(p.get("frame") or ""))
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                return
+            for ev in evs:
+                key = "%s|%s" % (venue, r.get("asset"))
+                if key not in self.first_book:
+                    self.first_book[key] = venue in self.connected and \
+                        ev["kind"] == "snapshot"
+                if ev.get("source_ts") is not None:
+                    self.lat[venue].append(r["received"] - ev["source_ts"])
+                else:
+                    self.no_ts.add(venue)
+
+    def summary(self):
+        ev = dict(chain=dict(ok=self.chain_ok, records=self.records, broken_at=self.broken_at))
+        if self.seal is not None:
+            ev["seal"] = self.seal
+        h = self.header
+        code = h.get("code") or {}
+        if code.get("files") and all(code["files"].values()):
+            ev["code"] = code
+        if h.get("adapter"):
+            ev["adapter"] = h["adapter"]
+        if self.endpoints:
+            ev["endpoints"] = dict(self.endpoints)
+        if self.transport and all(self.transport.values()):
+            ev["transport"] = dict(self.transport)
+        if self.first_book:
+            ev["subscriptions"] = dict(self.first_book)
+        c = h.get("clock") or {}
+        if c.get("method") and isinstance(c.get("offset_s"), (int, float)):
+            ev["clock"] = c
+        if h.get("instruments"):
+            ev["instruments"] = h["instruments"]
+        vt = {}
+        for v, xs in self.lat.items():
+            xs = sorted(xs)
+            vt[v] = "OK" if (xs[len(xs) // 2] <= MAX_APPARENT_LATENCY_S and
+                             xs[0] >= -MAX_CLOCK_OFFSET_S - 0.05) else "INCONSISTENT"
+        for v in self.no_ts - set(self.lat):
+            vt[v] = "UNVERIFIABLE (no venue time)"
+        if vt:
+            ev["venue_time"] = vt
+        return dict(header=h, ended=self.ended, evidence=ev)
+
+
 def verify_store(root):
-    """Read-only integrity audit of a store (nothing is written or moved)."""
-    check_root(root)
-    root = Path(root)
+    """Read-only integrity audit of a store (nothing is written or moved): manifest
+    sha256, segments, the per-session record hash chain, and the evidence each session
+    carries (rebuilt from its records, never taken from the header's word)."""
+    root = Path(check_root(root))
     entries, torn_manifest = _manifest(root)
     segs, problems, sessions = [], [], collections.OrderedDict()
+    audits, orphans = collections.OrderedDict(), collections.Counter()
     on_disk = {str(p.relative_to(root)).replace("\\", "/")
                for p in (root / "segments").glob("*/*.jsonl.gz")} \
         if (root / "segments").exists() else set()
@@ -360,9 +625,20 @@ def verify_store(root):
         for r in recs:
             sid = r.get("session")
             if r.get("kind") == "session_start":
-                sessions[sid] = dict(header=r.get("payload"), ended=False)
-            elif r.get("kind") == "session_end" and sid in sessions:
-                sessions[sid]["ended"] = True
+                audits[sid] = _Audit(sid, r.get("payload"))
+            a = audits.get(sid)
+            if a is None:
+                orphans[sid] += 1
+                continue
+            a.add(r)
+    for sid, a in audits.items():
+        sessions[sid] = a.summary()
+        if not a.chain_ok:
+            problems.append("CHAIN_BROKEN %s at record n=%s" % (sid, a.broken_at))
+            failed = True
+    for sid, k in orphans.items():
+        problems.append("ORPHAN_RECORDS %s: %d records without a session_start" % (sid, k))
+        failed = True
     unlisted = sorted(f for f in on_disk if f not in entries and ".part." not in f)
     for f in unlisted:
         problems.append("UNLISTED %s" % f)
@@ -400,7 +676,67 @@ def read_records(root, report=None):
 
 
 # ------------------------------------------------------------------ replay
-def run_provenance(report, pair_reason, coverage, min_coverage):
+EVIDENCE_ITEMS = ("chain", "seal", "code", "adapter", "endpoints", "transport",
+                  "subscriptions", "clock", "instruments", "venue_time")
+EXAMPLE_ADAPTER_SHA = "e" * 64
+
+
+def example_complete_evidence():
+    """An IN-MEMORY example of a complete evidence set, for the rule tests only. It is
+    not evidence of anything and is never written to a store."""
+    from v2 import ws_readonly
+    return dict(
+        chain=dict(ok=True, records=10, broken_at=None), seal=True,
+        code=dict(files={f: "c" * 64 for f in CODE_FILES}, git_head=dict(ref="x", sha="y")),
+        adapter=dict(name="EXAMPLE", version="0", code_sha256=EXAMPLE_ADAPTER_SHA),
+        endpoints={v: ws_readonly.VENUES[v]["url"] for v in ("txflow", "hyperliquid")},
+        transport={v: dict(tls_peer_sha256="EXAMPLE") for v in ("txflow", "hyperliquid")},
+        subscriptions={"txflow|7": True, "hyperliquid|BTC": True},
+        clock=dict(synced=True, offset_s=0.01, method="EXAMPLE"),
+        instruments=[dict(venue="txflow", market="7", verified=True, evidence="EXAMPLE")],
+        venue_time={"txflow": "OK", "hyperliquid": "OK"})
+
+
+def evidence_reasons(ev, approved):
+    """Why a session that DECLARES itself live is not proven live (empty = proven)."""
+    from v2 import ws_readonly
+    out = ["EVIDENCE_MISSING %s" % k for k in EVIDENCE_ITEMS if k not in ev]
+    if "chain" in ev and not ev["chain"].get("ok"):
+        out.append("EVIDENCE_CHAIN_BROKEN")
+    if ev.get("seal") is False:
+        out.append("EVIDENCE_SEAL_INVALID")
+    if "code" in ev and not all((ev["code"].get("files") or {}).values()):
+        out.append("EVIDENCE_CODE_UNHASHED")
+    if "adapter" in ev and ev["adapter"].get("code_sha256") not in approved:
+        out.append("EVIDENCE_ADAPTER_NOT_APPROVED")
+    for v, url in (ev.get("endpoints") or {}).items():
+        allowed = ws_readonly.VENUES.get(ENDPOINT_VENUE.get(v, v), {}).get("url")
+        if url != allowed:
+            out.append("EVIDENCE_ENDPOINT_NOT_ALLOWED %s" % v)
+        if not (ev.get("transport") or {}).get(v):
+            out.append("EVIDENCE_TRANSPORT_MISSING %s" % v)
+    for k, ok in (ev.get("subscriptions") or {}).items():
+        if not ok:
+            out.append("EVIDENCE_SUBSCRIPTION_ORDER %s" % k)
+    c = ev.get("clock")
+    if c is not None and not (c.get("synced") and isinstance(c.get("offset_s"), (int, float))
+                              and abs(c["offset_s"]) <= MAX_CLOCK_OFFSET_S):
+        out.append("EVIDENCE_CLOCK_UNVERIFIED")
+    for i in ev.get("instruments") or []:
+        if not (i.get("verified") and i.get("evidence")):
+            out.append("EVIDENCE_INSTRUMENT_UNVERIFIED %s|%s" % (i.get("venue"),
+                                                                  i.get("market")))
+    for v, st in (ev.get("venue_time") or {}).items():
+        if st != "OK":
+            out.append("EVIDENCE_VENUE_TIME %s %s" % (v, st))
+    return out
+
+
+def run_provenance(report, pair_reason, coverage, min_coverage, approved=None):
+    """The replay label. A session's own `source` can only LOWER the label: a session
+    that declares LIVE_PUBLIC_READONLY is accepted only with the full evidence chain
+    (evidence_reasons), checked against the adapter allowlist in the repository."""
+    approved = load_approved() if approved is None else set(approved)
     reasons = []
     if report["status"] != "OK":
         reasons.append("STORE_%s" % report["status"])
@@ -410,6 +746,8 @@ def run_provenance(report, pair_reason, coverage, min_coverage):
         h = s.get("header") or {}
         if h.get("source") != LIVE_SOURCE:
             reasons.append("SOURCE_%s" % h.get("source"))
+        else:
+            reasons.extend(evidence_reasons(s.get("evidence") or {}, approved))
         c = h.get("clock") or {}
         off = c.get("offset_s")
         if not c.get("synced") or not isinstance(off, (int, float)) or \
@@ -487,9 +825,18 @@ class StoreReplay:
             try:
                 msg = json.loads((r.get("payload") or {}).get("frame") or "")
             except ValueError:
+                # not even JSON: it may have been a book update of this market
                 self.counts["FRAME_UNPARSEABLE"] += 1
+                books[key].invalidate("FRAME_UNPARSEABLE")
                 continue
-            for ev in l2_book.normalize(venue, msg):
+            try:
+                evs = l2_book.normalize(venue, msg)
+            except l2_book.MalformedFrame:
+                # an unreadable book frame on this market: an update may be lost
+                self.counts["FRAME_MALFORMED"] += 1
+                books[key].invalidate("FRAME_MALFORMED")
+                continue
+            for ev in evs:
                 if ev["market"] != market:
                     self.counts["MARKET_MISMATCH"] += 1
                     books[key].invalidate("MARKET_MISMATCH")

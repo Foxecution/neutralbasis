@@ -1,0 +1,4 @@
+{
+ "note": "sha256 of live L2 adapter source files the owner has reviewed and approved for LIVE_PUBLIC_READONLY recording. EMPTY: no live adapter exists or is approved (V3 phase C, 2026-11-14). Adding a hash is an owner decision, made in a reviewed commit.",
+ "approved": []
+}

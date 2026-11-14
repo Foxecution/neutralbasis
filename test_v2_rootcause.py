@@ -285,8 +285,10 @@ class RadarIndexTests(unittest.TestCase):
         self.assertTrue(all("error" in e for e in idx))
 
 
-@unittest.skipUnless((PHASE4 / "answers.json.gz").exists() and PILOT_DB.exists(),
-                     "OBSERVED 05:12 snapshot not on this machine")
+@unittest.skipUnless((PHASE4 / "answers.json.gz").exists() and PILOT_DB.exists()
+                     and paths.source_db_tests_allowed(),
+                     "OBSERVED 05:12 snapshot absent, or source-DB tests not opted "
+                     "in (NB_V2_SOURCE_DB_TESTS=1)")
 class FunnelDataTests(unittest.TestCase):
     """All 2,597 candidates of the OBSERVED 05:12 snapshot."""
 

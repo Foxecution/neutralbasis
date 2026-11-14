@@ -357,8 +357,10 @@ class FreshnessLifecycleTests(unittest.TestCase):
         self.assertEqual(s["verified"], "PARTIAL")
 
 
-@unittest.skipUnless((PHASE4 / "answers.json.gz").exists() and PILOT_DB.exists(),
-                     "OBSERVED 05:12 snapshot not on this machine")
+@unittest.skipUnless((PHASE4 / "answers.json.gz").exists() and PILOT_DB.exists()
+                     and paths.source_db_tests_allowed(),
+                     "OBSERVED 05:12 snapshot absent, or source-DB tests not opted "
+                     "in (NB_V2_SOURCE_DB_TESTS=1)")
 class EstimatedDataTests(unittest.TestCase):
     def test_strict_unchanged_and_estimated_separate(self):
         from tools import v2_estimated as ve

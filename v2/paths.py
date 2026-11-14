@@ -29,6 +29,17 @@ def bench(*parts, environ=None):
     return Path(env.get("NB_V2_BENCH_DIR") or DEFAULT_BENCH, *parts)
 
 
+SOURCE_DB_TESTS_ENV = "NB_V2_SOURCE_DB_TESTS"
+
+
+def source_db_tests_allowed(environ=None):
+    """Tests that read a SOURCE database (the pilot SQLite) run only when the owner opts
+    in with NB_V2_SOURCE_DB_TESTS=1: even a read-only open of a WAL database updates its
+    -shm file (V3 finding 2026-11-14)."""
+    env = os.environ if environ is None else environ
+    return env.get(SOURCE_DB_TESTS_ENV) == "1"
+
+
 def pilot_db(environ=None):
     env = os.environ if environ is None else environ
     return Path(env.get("NB_V2_PILOT_DB") or DEFAULT_PILOT_DB)

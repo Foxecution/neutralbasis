@@ -137,7 +137,11 @@ from v2 import paths as _paths  # noqa: E402
 
 
 @unittest.skipUnless(_paths.bench("v2-phase4-2026-11-12", "answers.json.gz").exists()
-                     and _paths.closes_available(), "OBSERVED 05:12 snapshot not here")
+                     and _paths.closes_available()
+                     and (_paths.source_db_tests_allowed() or bool(
+                         _paths.closes_file() and _paths.closes_file().exists())),
+                     "OBSERVED 05:12 snapshot absent, or closes would come from the source "
+                     "pilot DB (set NB_V2_CLOSES_FILE or NB_V2_SOURCE_DB_TESTS=1)")
 class ScannerDataTests(unittest.TestCase):
     """OBSERVED 05:12 snapshot, a few assets: the three reports stay apart."""
 
