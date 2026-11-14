@@ -84,7 +84,7 @@ class GridTests(unittest.TestCase):
     def test_exit_waits_for_the_net_target_after_all_costs(self):
         c = cfg(net_target_usd=50.0)                           # unreachable target
         r = self.run_grid(spike_then_revert(), c)
-        self.assertTrue(all(t["status"] == "OPEN" for t in r["tranches"]))
+        self.assertTrue(all(t["status"] == pg.FILLED for t in r["tranches"]))
 
     def test_levels_never_use_the_decision_or_later_snapshots(self):
         base = spike_then_revert()
@@ -160,7 +160,7 @@ class GridTests(unittest.TestCase):
         c = cfg(capital_usdc=1000.0)
         stream = history() + [snap(T0 + (70 + k) * STEP, 100.0, 100.4) for k in range(5)]
         r = self.run_grid(stream, c)                          # no revert: stays open
-        self.assertEqual(sum(t["status"] == "OPEN" for t in r["tranches"]), 1)
+        self.assertEqual(sum(t["status"] == pg.FILLED for t in r["tranches"]), 1)
         self.assertIn("RESERVE_CAPITAL", r["rejections"])
 
     def test_recorded_provenance_alone_unlocks_metrics(self):

@@ -1,0 +1,118 @@
+{
+ "label": "Phase C preflight (read-only local checks; no network)",
+ "at": "2026-11-14T15:18:38+00:00",
+ "clock": {
+  "offset_s": null,
+  "offset_note": "UNKNOWN: measuring the offset needs an NTP query (network), not done in this phase",
+  "w32tm_exit": 2147943462,
+  "w32tm": "The following error occurred: Hizmet başlatılmadı. (0x80070426)",
+  "last_sync": null,
+  "source": null,
+  "service": "STOPPED",
+  "synced": false,
+  "verdict": "BLOCKER",
+  "recorder_effect": "a session header with synced=False makes every replay RECORDED_DEGRADED (CLOCK_UNVERIFIED): no evidence"
+ },
+ "disk": {
+  "drive": "C:\\",
+  "total_gb": 239.3,
+  "free_gb": 16.6,
+  "used_pct": 93.1,
+  "data_dirs": {
+   "C:\\Users\\W10\\nb-benchmark": {
+    "gb": 0.15,
+    "files": 656
+   },
+   "C:\\Users\\W10\\nb-verify": {
+    "gb": 0.03,
+    "files": 2981
+   },
+   "C:\\Users\\W10\\nb-pilot-loose": {
+    "gb": 5.68,
+    "files": 18
+   }
+  },
+  "note": "D:/E: not queried (failing disk; owner rule)"
+ },
+ "capacity": {
+  "usable_gb": 11.6,
+  "min_free_floor_gb": 5.0,
+  "default_quota_gb": 8.0,
+  "scenarios": {
+   "low (2 pairs, snapshots 1/s, 20 levels)": {
+    "assumptions": {
+     "markets": 4,
+     "msgs_per_s": 1,
+     "bytes_per_frame": 1500,
+     "gzip_ratio": 8
+    },
+    "gb_per_day": 0.07,
+    "gb_7d": 0.49,
+    "fits_free_space": true,
+    "fits_default_quota": true,
+    "label": "ESTIMATE (assumed rates; measure in an approved 1 h pilot)"
+   },
+   "mid (2 pairs, deltas 5/s)": {
+    "assumptions": {
+     "markets": 4,
+     "msgs_per_s": 5,
+     "bytes_per_frame": 1880,
+     "gzip_ratio": 6
+    },
+    "gb_per_day": 0.58,
+    "gb_7d": 4.03,
+    "fits_free_space": true,
+    "fits_default_quota": true,
+    "label": "ESTIMATE (assumed rates; measure in an approved 1 h pilot)"
+   },
+   "high (5 pairs, deltas 20/s)": {
+    "assumptions": {
+     "markets": 10,
+     "msgs_per_s": 20,
+     "bytes_per_frame": 2880,
+     "gzip_ratio": 5
+    },
+    "gb_per_day": 10.37,
+    "gb_7d": 72.58,
+    "fits_free_space": false,
+    "fits_default_quota": false,
+    "label": "ESTIMATE (assumed rates; measure in an approved 1 h pilot)"
+   }
+  }
+ },
+ "compute": {
+  "cpu_logical": 4,
+  "ram_total_gb": 7.9,
+  "ram_free_gb": 1.5,
+  "need": "recorder: books of a few markets + one open gzip segment (tens of MB); replay keeps <= 7 d of 60 s snapshots per pair (~10k)",
+  "verdict": "OK"
+ },
+ "disk_full_behaviour": [
+  "quota (default 8 GB of segments): writing stops, a DISK_QUOTA gap is recorded, the open segment is sealed, NOTHING is deleted (test_l2_recorder: test_quota_stops_writing_and_deletes_nothing)",
+  "free-space floor (default 5 GB on C:): v2.recorder refuses writes and records a 'disk guard' gap; it resumes when space returns (test_low_free_space_guard_...)",
+  "write error (ENOSPC or any OSError): the store stops for good (fail-closed), records a WRITE_ERROR gap if it still can; a restart seals and verifies (test_a_write_error_...)",
+  "crash / power loss: the open .part segment is sealed as 'recovered' on restart, a torn tail is read as far as it decodes; verify_store reports DEGRADED and every replay of it is RECORDED_DEGRADED (test_restart_after_a_crash_...)",
+  "retention: only by explicit apply_retention(), by the manifest's record times (not file mtimes, which a copy or restore changes), only manifest-listed sealed segments"
+ ],
+ "backup": {
+  "exists": [
+   "code: git; branch v3/pricegap is LOCAL ONLY (not pushed: owner rule) -> its commits exist only on this C: disk",
+   "pilot extract dataset.sqlite3 (read-only copy on C:, SHA-256 recorded)"
+  ],
+  "no_copy": [
+   "C:\\Users\\W10\\nb-benchmark (reports, E0/E1 results): no second copy known",
+   "E: engine DB (29.6 GB, failing disk): NO backup (not re-checked: E: access forbidden in this phase)",
+   "a future L2 store: none yet"
+  ],
+  "plan": [
+   "before recording: copy the repo bundle (git bundle --all) and nb-benchmark to a second medium the owner chooses (external disk or cloud) - owner decision",
+   "during recording: copy each SEALED segment plus manifest.jsonl daily; the manifest's sha256 lets the copy be verified without trusting it",
+   "restore test: restore to an empty C: folder, run verify_store (must be OK) and StoreReplay twice (identical stream digest) before any use",
+   "never back up into or out of D:/E:"
+  ]
+ },
+ "blockers": [
+  "CLOCK: Windows Time not synchronized (service STOPPED)",
+  "CLOCK_OFFSET: UNKNOWN until an approved NTP measurement"
+ ]
+}
