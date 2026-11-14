@@ -43,7 +43,9 @@ CANONICAL = ("NOT_DISCOVERED", "IDENTITY_UNVERIFIED", "RWA_REFERENCE_UNVERIFIED"
 # Codes the gate uses that the list above does not name; kept as their own code
 # (never folded into a code that means something else).
 EXTRA = ("EXECUTION_MODEL_UNVERIFIED", "FEE_UNKNOWN", "SESSION_CLOSED", "BOOK_MISSING",
-         "PRICE_HISTORY_MISSING", "NO_SIGNAL", "CONFLICT")
+         "PRICE_HISTORY_MISSING", "NO_SIGNAL", "CONFLICT",
+         # V3: history and live price of different kinds; legs' books not simultaneous
+         "PRICE_SOURCE_MISMATCH", "UNSYNCHRONIZED_BOOKS")
 MAP = {
     "RWA_REFERENCE_UNVERIFIED": "RWA_REFERENCE_UNVERIFIED",
     "RWA_SESSION_UNKNOWN": "SESSION_UNKNOWN",

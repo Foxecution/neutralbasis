@@ -330,7 +330,25 @@ def equivalent(a, b):
         return False, "different underlying (%s vs %s)" % (a.underlying_id, b.underlying_id)
     if a.contract_type != b.contract_type:
         return False, "different contract type"
+    # V3: contract fields the venues state must agree; a difference is never normalized
+    # away (USD vs USDC vs USDG, 24/7 vs a session). An unstated field is not a conflict
+    # here; it stays visible in contract_fields() for the reports.
+    for f, label in (("quote_asset", "quote asset"), ("settlement_asset", "settlement asset"),
+                     ("session", "session hours")):
+        x, y = getattr(a, f, None), getattr(b, f, None)
+        if x is not None and y is not None and str(x).upper() != str(y).upper():
+            return False, "IDENTITY_UNVERIFIED: different %s (%s vs %s)" % (label, x, y)
     return True, None
+
+
+def contract_fields(a, b):
+    """Per field: SAME / DIFFERENT / UNKNOWN (one side unstated) for the pair report."""
+    out = {}
+    for f in ("quote_asset", "settlement_asset", "session", "multiplier", "contract_type"):
+        x, y = getattr(a, f, None), getattr(b, f, None)
+        out[f] = ("UNKNOWN" if x is None or y is None else
+                  "SAME" if str(x).upper() == str(y).upper() else "DIFFERENT")
+    return out
 
 
 def price_consistent(price_a, mult_a, price_b, mult_b, tolerance=0.02):

@@ -410,6 +410,10 @@ class Prov:
     def closes(self, v, a):
         return self.c.get(v)
 
+    def closes_kind(self, v, a):
+        # MOCK history stands for book mids (V3 price-source separation)
+        return "book_mid"
+
     def rth_open(self):
         return True
 

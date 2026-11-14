@@ -105,7 +105,13 @@ WIDE_DEFAULTS = dict(
     # until the replay benchmark measures what forecasts really delivered and the
     # owner sets it.
     wide_funding_realization=1.0,
+    # V3 (Price GAP forensics, WLD 2026-11-10: the second leg filled 6.06 s after the
+    # first). The legs fill one after the other; the slower venue's expected order delay
+    # (configured floor or measured p90 round trip) is the time one leg stands unhedged.
+    # An entry whose expected delay exceeds this is not started (fail-closed).
+    wide_max_leg_latency_s=3.0,
 )
+UNSYNCHRONIZED_EXECUTION = "UNSYNCHRONIZED_EXECUTION"
 # Reasons a TxFlow leg is held that need realized TxFlow payments, which no public
 # endpoint gives; lifted only with wide_txflow_paper.
 TXFLOW_PAYMENT_EVIDENCE = (
@@ -179,6 +185,7 @@ LIMITS = dict(
     wide_rwa_max_gap_bps=(1, 200),
     wide_max_breakeven_hours=(1, 168),
     wide_funding_realization=(0.05, 1),
+    wide_max_leg_latency_s=(0.5, 60),
 )
 # A single leg's adverse move over the hold may use at most this share of its own
 # liquidation distance; the other venue's profit does not protect it.
@@ -2680,6 +2687,19 @@ class WidePaper:
         p90 = seen[int(0.9 * (len(seen) - 1))] if seen else 0.0
         return max(self.latency_ms / 1000, p90)
 
+    def leg_latency_reason(self, c):
+        """UNSYNCHRONIZED_EXECUTION text when a leg venue's expected order delay exceeds
+        wide_max_leg_latency_s, else None. The legs fill one after the other, so that
+        delay is how long the first leg stands unhedged."""
+        limit = float(self.cfg.get("wide_max_leg_latency_s",
+                                   WIDE_DEFAULTS["wide_max_leg_latency_s"]))
+        slow = [(v, self.latency(v)) for v in (c.get("long"), c.get("short")) if v]
+        worst = max(slow, key=lambda x: x[1]) if slow else None
+        if worst and worst[1] > limit:
+            return ("%s: %s beklenen emir gecikmesi %.1f sn > %.1f sn (ilk bacak bu süre "
+                    "hedgesiz kalır)" % (UNSYNCHRONIZED_EXECUTION, worst[0], worst[1], limit))
+        return None
+
     def quote(self, v, a, qty, buy):
         b = self.book(v, a)
         return walk(b["asks" if buy else "bids"], qty, buy, self.extra_slippage), b
@@ -2766,6 +2786,13 @@ class WidePaper:
     def open(self, c):
         """Fill both legs; returns why nothing was entered when no leg filled, else None
         (a filled leg is a trade, even when it has to be recovered)."""
+        why = self.leg_latency_reason(c)
+        if why:
+            # Fail-closed before any fill: nothing was ordered, so this is not a trade.
+            self.reject(c, [why], now())
+            self.events("ENTRY_SKIP", why, asset=c["asset"],
+                        strategy=c.get("strategy", "funding"))
+            return why
         p = dict(
             id="w" + uuid.uuid4().hex,
             asset=c["asset"],
@@ -2857,6 +2884,9 @@ class WidePaper:
                     if isinstance(d.get(k), (int, float)):
                         d[k] *= ratio
             p["fill_ratio"] = ratio
+            # Hedge exposure: how long the first leg stood alone before the second filled
+            # (reported per trade; the pre-entry latency gate bounds its expectation).
+            p["hedge_gap_s"] = p["legs"][1]["entered"] - p["legs"][0]["entered"]
             p["status"] = "OPEN"
             self.persist()
             self.events(

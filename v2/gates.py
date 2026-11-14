@@ -14,7 +14,9 @@ Order (first failure wins, all are reported):
   5. funding and hybrid: both legs need settled public payments; TxFlow and Variational
      publish a rate only -> SETTLEMENT_EVIDENCE_MISSING (published and settled kept
      apart)
-  6. books fresh: older than the venue's limit (v2.marketdata.MAX_AGE) -> BOOK_STALE
+  6. books fresh: older than the venue's limit (v2.marketdata.MAX_AGE) -> BOOK_STALE;
+     and simultaneous: the two legs' books more than MAX_LEG_BOOK_SKEW_S apart (gate
+     time or the venues' own book time) -> UNSYNCHRONIZED_BOOKS (V3)
   7. the strategy itself (v2.strategies), on the real books at the position size:
      liquidity, fees, spread, funding, basis, reserve, break-even, net.
 """
@@ -28,6 +30,26 @@ PUBLISHED_ONLY = ("TxFlow", "Variational")
 REFERENCE_UNVERIFIED = ("commodity", "fx", "index", "rwa_mixed", "rwa")
 SESSION_CLASSES = ("equity", "etf")
 STRATEGIES = dict(funding=funding, convergence=convergence, hybrid=hybrid)
+# V3: the two legs' books must describe (nearly) the same moment. A price gap between a
+# fresh book and one read seconds earlier is partly the clock, not the market. Seconds
+# between the legs' gate times (`received`) and, when both venues publish one, their own
+# book times (`ts`). Each book's own age limit (marketdata.MAX_AGE) still applies.
+MAX_LEG_BOOK_SKEW_S = 5.0
+
+
+def leg_skew_reason(long_book, short_book, limit=MAX_LEG_BOOK_SKEW_S):
+    """UNSYNCHRONIZED_BOOKS reason when the two books' times differ by more than
+    `limit` seconds on the gate basis or on the venues' own times, else None. A missing
+    time is left to the staleness check (an unknown time is never fresh there)."""
+    out = []
+    for key, label in (("received", "gate time"), ("ts", "venue book time")):
+        a, b = (long_book or {}).get(key), (short_book or {}).get(key)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) > limit:
+            out.append("%s %.1f s apart" % (label, abs(a - b)))
+    if out:
+        return reason(DATA, "UNSYNCHRONIZED_BOOKS", "legs' books not simultaneous: %s "
+                      "(limit %.1f s)" % ("; ".join(out), limit))
+    return None
 
 
 class Gate:
@@ -111,9 +133,13 @@ class Gate:
         out = []
         for side in ("long", "short"):
             v, a = c[side], c["asset"]
+            # A provider may state what kind of price its history is (V3:
+            # price-source separation); without it the strategy's declared map applies.
+            kind_of = getattr(self.provider, "closes_kind", None)
+            extra = {"closes_kind": kind_of(v, a)} if callable(kind_of) else {}
             out.append(Leg(row=rows[(v, a)], book=self.provider.book(v, a),
                            settled=self.provider.settled(v, a, at),
-                           closes=self.provider.closes(v, a)))
+                           closes=self.provider.closes(v, a), extra=extra))
         return out
 
     def evaluate(self, c, at, strategy=None):
@@ -136,6 +162,10 @@ class Gate:
                   if leg.book is not None]
         if stale:
             return dict(strategy=strategy, reasons=stale, eligible=False,
+                        time_shadow=shadow)
+        skew = leg_skew_reason(long.book, short.book)
+        if skew:
+            return dict(strategy=strategy, reasons=[skew], eligible=False,
                         time_shadow=shadow)
         size = self.size or self.cfg["wide_size"]
         ev = STRATEGIES[strategy].evaluate(long, short, size, self.cfg, at)

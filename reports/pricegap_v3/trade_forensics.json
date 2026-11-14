@@ -1,0 +1,390 @@
+{
+ "label": "PAPER forensic audit (simulated fills); not trading PnL",
+ "dataset": "C:\\Users\\W10\\nb-benchmark\\pilot-2026-11-10_12\\dataset.sqlite3",
+ "sha256_before": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+ "sha256_after": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+ "unchanged": true,
+ "side_files_absent": true,
+ "trades": [
+  {
+   "trade_id": "w5ace1deff560435e9bd7cc995747da1a",
+   "pilot": "STRICT",
+   "strategy": "convergence",
+   "asset": "WLD",
+   "venue_long": "LighterCore",
+   "venue_short": "Extended",
+   "market_id_long": "UNKNOWN",
+   "market_id_short": "UNKNOWN",
+   "instrument_id_long": "UNKNOWN",
+   "instrument_id_short": "UNKNOWN",
+   "market_type": "perp (engine scope; not recorded per trade)",
+   "isRfq_at_entry": {
+    "long": "RECORDED_FALSE (engine market metadata at decision; source field UNVERIFIED)",
+    "short": "RECORDED_FALSE (engine market metadata at decision; source field UNVERIFIED)"
+   },
+   "decision_utc": "2026-11-11 02:28:51.415Z",
+   "entry_utc": "2026-11-11 02:28:52.540Z",
+   "exit_utc": "2026-11-11 02:29:45.911Z",
+   "clock_skew_ms": "UNKNOWN",
+   "book_age_ms": "UNKNOWN",
+   "bid_ask": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "depth_at_size": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "book_audit_ids": {
+    "decision": [
+     149226,
+     149228
+    ],
+    "entry": {
+     "long": 149231,
+     "short": 149232
+    },
+    "exit": {
+     "long": 149274,
+     "short": 149279
+    }
+   },
+   "limit_tolerance": "IOC at planned price x (1 +/- 0.001) (bot.FILL_TOLERANCE)",
+   "slippage_assumption": "visible-book walk + 1 bp extra per fill; leg delay = max(floor, venue p90 RTT)",
+   "decision_to_first_fill_ms": 1125.0,
+   "first_leg": {
+    "venue": "LighterCore",
+    "side": "long",
+    "qty": 3237.0,
+    "entry": 0.30893089,
+    "entered_utc": "2026-11-11 02:28:52.540Z"
+   },
+   "second_leg": {
+    "venue": "Extended",
+    "side": "short",
+    "qty": 3237.0,
+    "entry": 0.3089691,
+    "entered_utc": "2026-11-11 02:28:58.597Z"
+   },
+   "first_leg_filled_qty": 3237.0,
+   "second_leg_filled_qty": 3237.0,
+   "unhedged_qty": 0.0,
+   "unhedged_duration_ms": 6056.8,
+   "exit_legs": {
+    "long": {
+     "exit": 0.3085262530317887,
+     "exit_estimate": 0.30853925234958296,
+     "exited_utc": "2026-11-11 02:29:42.506Z"
+    },
+    "short": {
+     "exit": 0.30813081,
+     "exit_estimate": 0.30813081,
+     "exited_utc": "2026-11-11 02:29:42.616Z"
+    }
+   },
+   "exit_leg_gap_ms": 110.3,
+   "planned_vs_filled": {
+    "long": {
+     "planned": 0.30872373768350325,
+     "filled": 0.30893089,
+     "worse_bp": 6.71
+    },
+    "short": {
+     "planned": 0.3089691,
+     "filled": 0.3089691,
+     "worse_bp": -0.0
+    }
+   },
+   "exit_reason": "Fiyat farkı normal seviyesine döndü",
+   "outcome": "STRATEGY_EXIT",
+   "counts_as_strategy_win": true,
+   "gross_price_pnl": 2.6219699999999264,
+   "price_pnl_incl_slippage": 1.4037348639000755,
+   "fees": 1.0590265583257918,
+   "slippage_accounting": {
+    "slippage_usd": 1.2182351360998511,
+    "booked": "inside price_pnl (fills at walked prices); NOT subtracted again",
+    "ledger": {
+     "fees": -1.0590265583257918,
+     "price_pnl": 1.4037348639000755
+    }
+   },
+   "settled_funding": 0.0,
+   "net": 0.34470830557428367,
+   "reconciliation": {
+    "net_from_components": 0.34470830557428367,
+    "net_matches": true,
+    "price_pnl_from_leg_prices": 1.4037348639000755,
+    "price_pnl_matches": true,
+    "ledger_matches": true
+   },
+   "predicted_net": 0.5085860890666644,
+   "evidence": {
+    "dataset": "C:\\Users\\W10\\nb-benchmark\\pilot-2026-11-10_12\\dataset.sqlite3",
+    "sha256": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+    "event_ids": [
+     25,
+     26,
+     27,
+     28
+    ],
+    "ledger_keys": [
+     "trade:w5ace1deff560435e9bd7cc995747da1a:fees",
+     "trade:w5ace1deff560435e9bd7cc995747da1a:price"
+    ],
+    "closed_record": "kv wide_closed"
+   },
+   "decision_summary": {
+    "entry_gap": 0.0007944477074460478,
+    "baseline": -0.0014846667529928863,
+    "target_gap": -0.0013687174214950556,
+    "stop_gap": 0.004099994689111673,
+    "expected_hours": 5,
+    "max_hold_hours": 14,
+    "net": 0.5085860890666644,
+    "fee_roundtrip": 0.00106,
+    "execution_drag": 1.136205470999956,
+    "leverage": 3.149935775936018
+   },
+   "confidence_status": "PARTIAL_DECISION_FILLS_EXITS_RECORDED_BOOKS_MISSING",
+   "missing_fields": [
+    "market_id_long",
+    "market_id_short",
+    "instrument_id_long",
+    "instrument_id_short",
+    "clock_skew_ms",
+    "book_age_ms",
+    "bid_ask",
+    "depth_at_size"
+   ]
+  },
+  {
+   "trade_id": "w166185326006472e91ec2f30ad0a405e",
+   "pilot": "LOOSE",
+   "strategy": "convergence",
+   "asset": "SUI",
+   "venue_long": "Extended",
+   "venue_short": "LighterCore",
+   "market_id_long": "UNKNOWN",
+   "market_id_short": "UNKNOWN",
+   "instrument_id_long": "UNKNOWN",
+   "instrument_id_short": "UNKNOWN",
+   "market_type": "perp (engine scope; not recorded per trade)",
+   "isRfq_at_entry": {
+    "long": "RFQ_AT_ENTRY_UNKNOWN",
+    "short": "RFQ_AT_ENTRY_UNKNOWN"
+   },
+   "decision_utc": "2026-11-11 16:08:11.105Z",
+   "entry_utc": "2026-11-11 16:08:16.430Z",
+   "exit_utc": "2026-11-11 16:10:46.895Z",
+   "clock_skew_ms": "UNKNOWN",
+   "book_age_ms": "UNKNOWN",
+   "bid_ask": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "depth_at_size": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "book_audit_ids": {
+    "decision": null,
+    "entry": {
+     "long": 241752,
+     "short": 241759
+    },
+    "exit": {}
+   },
+   "limit_tolerance": "IOC at planned price x (1 +/- 0.001) (bot.FILL_TOLERANCE)",
+   "slippage_assumption": "visible-book walk + 1 bp extra per fill; leg delay = max(floor, venue p90 RTT)",
+   "decision_to_first_fill_ms": 5325.5,
+   "first_leg": {
+    "venue": "Extended",
+    "side": "long",
+    "qty": 1185.0,
+    "entry": 0.8422237920168775,
+    "entered_utc": "2026-11-11 16:08:16.430Z"
+   },
+   "second_leg": {
+    "venue": "LighterCore",
+    "side": "short",
+    "qty": 1185.0,
+    "entry": 0.8453126282156963,
+    "entered_utc": "2026-11-11 16:08:17.578Z"
+   },
+   "first_leg_filled_qty": 1185.0,
+   "second_leg_filled_qty": 1185.0,
+   "unhedged_qty": 0.0,
+   "unhedged_duration_ms": 1147.4,
+   "exit_legs": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "exit_leg_gap_ms": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "planned_vs_filled": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "exit_reason": "Fark ortalama/kesişim bölgesine geldi; kapanış sonrası net hedef sağlandı",
+   "outcome": "STRATEGY_EXIT",
+   "counts_as_strategy_win": true,
+   "gross_price_pnl": 2.701799999999939,
+   "price_pnl_incl_slippage": 1.8116197888003878,
+   "fees": 1.060496534897972,
+   "slippage_accounting": {
+    "slippage_usd": 0.8901802111995516,
+    "booked": "inside price_pnl (fills at walked prices); NOT subtracted again",
+    "ledger": {
+     "fees": -1.060496534897972,
+     "price_pnl": 1.8116197888003878
+    }
+   },
+   "settled_funding": 0.0,
+   "net": 0.7511232539024157,
+   "reconciliation": {
+    "net_from_components": 0.7511232539024157,
+    "net_matches": true,
+    "price_pnl_from_leg_prices": null,
+    "price_pnl_matches": null,
+    "ledger_matches": true
+   },
+   "predicted_net": 1.2651001624637903,
+   "evidence": {
+    "dataset": "C:\\Users\\W10\\nb-benchmark\\pilot-2026-11-10_12\\dataset.sqlite3",
+    "sha256": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+    "event_ids": [
+     215,
+     216,
+     217,
+     218
+    ],
+    "ledger_keys": [
+     "trade:w166185326006472e91ec2f30ad0a405e:fees",
+     "trade:w166185326006472e91ec2f30ad0a405e:price"
+    ],
+    "closed_record": "UNREPLAYABLE_MISSING_EVIDENCE"
+   },
+   "decision_summary": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "confidence_status": "PARTIAL_ENTRY_FILLS_ONLY_DECISION_AND_EXITS_LOST",
+   "missing_fields": [
+    "market_id_long",
+    "market_id_short",
+    "instrument_id_long",
+    "instrument_id_short",
+    "clock_skew_ms",
+    "book_age_ms",
+    "bid_ask",
+    "depth_at_size",
+    "exit_legs",
+    "exit_leg_gap_ms",
+    "planned_vs_filled",
+    "decision_summary"
+   ],
+   "predicted_net_source": "OPEN event (decision record lost)"
+  },
+  {
+   "trade_id": "wa375919fbb644f69b6f7c8db2e0e002e",
+   "pilot": "LOOSE",
+   "strategy": "convergence",
+   "asset": "UNI",
+   "venue_long": "Extended",
+   "venue_short": null,
+   "market_id_long": "UNKNOWN",
+   "market_id_short": "UNKNOWN",
+   "instrument_id_long": "UNKNOWN",
+   "instrument_id_short": "UNKNOWN",
+   "market_type": "perp (engine scope; not recorded per trade)",
+   "isRfq_at_entry": {
+    "long": "RFQ_AT_ENTRY_UNKNOWN",
+    "short": "RFQ_AT_ENTRY_UNKNOWN"
+   },
+   "decision_utc": "2026-11-11 17:23:18.600Z",
+   "entry_utc": "2026-11-11 17:23:24.368Z",
+   "exit_utc": "2026-11-11 17:23:34.794Z",
+   "clock_skew_ms": "UNKNOWN",
+   "book_age_ms": "UNKNOWN",
+   "bid_ask": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "depth_at_size": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "book_audit_ids": {
+    "decision": null,
+    "entry": {
+     "long": 257557
+    },
+    "exit": {}
+   },
+   "limit_tolerance": "IOC at planned price x (1 +/- 0.001) (bot.FILL_TOLERANCE)",
+   "slippage_assumption": "visible-book walk + 1 bp extra per fill; leg delay = max(floor, venue p90 RTT)",
+   "decision_to_first_fill_ms": 5768.2,
+   "first_leg": {
+    "venue": "Extended",
+    "side": "long",
+    "qty": 150.5,
+    "entry": 6.630515942106312,
+    "entered_utc": "2026-11-11 17:23:24.368Z"
+   },
+   "second_leg": {
+    "venue": "(not filled)",
+    "qty": 0.0,
+    "failure": "Bacak kurtarma: Dolum olmadı: defter %0,1 fiyat sınırı içinde emir boyutunu karşılamadı"
+   },
+   "first_leg_filled_qty": 150.5,
+   "second_leg_filled_qty": 0.0,
+   "unhedged_qty": 150.5,
+   "unhedged_duration_ms": 10468.3,
+   "exit_legs": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "exit_leg_gap_ms": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "planned_vs_filled": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "exit_reason": "Bacak kurtarma: Dolum olmadı: defter %0,1 fiyat sınırı içinde emir boyutunu karşılamadı",
+   "outcome": "LEG_RECOVERY",
+   "counts_as_strategy_win": false,
+   "gross_price_pnl": 1.9489750000000026,
+   "price_pnl_incl_slippage": 1.4026611880000655,
+   "fees": 0.4992969899405,
+   "slippage_accounting": {
+    "slippage_usd": 0.5463138119999371,
+    "booked": "inside price_pnl (fills at walked prices); NOT subtracted again",
+    "ledger": {
+     "fees": -0.4992969899405,
+     "price_pnl": 1.4026611880000655
+    }
+   },
+   "settled_funding": 0.0,
+   "net": 0.9033641980595655,
+   "reconciliation": {
+    "net_from_components": 0.9033641980595655,
+    "net_matches": true,
+    "price_pnl_from_leg_prices": null,
+    "price_pnl_matches": null,
+    "ledger_matches": true
+   },
+   "predicted_net": null,
+   "evidence": {
+    "dataset": "C:\\Users\\W10\\nb-benchmark\\pilot-2026-11-10_12\\dataset.sqlite3",
+    "sha256": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+    "event_ids": [
+     235,
+     236,
+     237
+    ],
+    "ledger_keys": [
+     "trade:wa375919fbb644f69b6f7c8db2e0e002e:fees",
+     "trade:wa375919fbb644f69b6f7c8db2e0e002e:price"
+    ],
+    "closed_record": "UNREPLAYABLE_MISSING_EVIDENCE"
+   },
+   "decision_summary": "UNREPLAYABLE_MISSING_EVIDENCE",
+   "confidence_status": "PARTIAL_ENTRY_FILLS_ONLY_DECISION_AND_EXITS_LOST",
+   "missing_fields": [
+    "market_id_long",
+    "market_id_short",
+    "instrument_id_long",
+    "instrument_id_short",
+    "clock_skew_ms",
+    "book_age_ms",
+    "bid_ask",
+    "depth_at_size",
+    "exit_legs",
+    "exit_leg_gap_ms",
+    "planned_vs_filled",
+    "decision_summary"
+   ]
+  }
+ ],
+ "summary": {
+  "trades": 3,
+  "clean_two_leg": 2,
+  "leg_recovery": 1,
+  "all_price_pnl": 4.618016,
+  "all_fees": 2.61882,
+  "all_net": 1.999196,
+  "clean_net": 1.095832,
+  "clean_fees": 2.119523,
+  "clean_slippage": 2.108415,
+  "leg_recovery_net": 0.903364,
+  "strategy_wins": 2,
+  "note": "UNI-type LEG_RECOVERY is excluded from any win/hit-rate; n=2 clean trades proves nothing statistically.",
+  "clean_predicted_net_recorded": 1.773686
+ }
+}

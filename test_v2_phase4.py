@@ -97,10 +97,11 @@ class StrategyTests(unittest.TestCase):
     def legs(self, long_rate, short_rate, settle=True, wiggle=0.0002, short_shift=0.0):
         lo = Leg(row=row("A", rate=long_rate), book=bk(100.0),
                  settled=settled(long_rate, AT) if settle else None,
-                 closes=closes(AT, 100.0, wiggle))
+                 closes=closes(AT, 100.0, wiggle), extra=dict(closes_kind="book_mid"))
         sh = Leg(row=row("B", rate=short_rate), book=bk(100.0 + short_shift),
                  settled=settled(short_rate, AT) if settle else None,
-                 closes=closes(AT, 100.0))
+                 closes=closes(AT, 100.0), extra=dict(closes_kind="book_mid"))
+        # (MOCK history stands for book mids: V3 price-source separation)
         return lo, sh
 
     def test_funding_needs_settled_evidence_and_pays_its_costs(self):

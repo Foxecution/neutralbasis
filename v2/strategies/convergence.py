@@ -18,6 +18,32 @@ from v2.strategies import common as cm
 STRATEGY = "convergence"
 MAD_SCALE = 1.4826
 
+# V3 price-source separation. The gap today is measured on the two books' mids, so its
+# normal level must come from a history of the SAME kind of price. Hourly candle closes
+# are a different kind (last trade; Arcus's are its oracle price: desk_analytics /
+# risk_scan label), and step 0 found close-to-close gaps dominated by noise (lag-1 of
+# changes -0.47 on 97 % of pairs). A leg's history kind is `Leg.extra["closes_kind"]`
+# when its source states it, else this declared map, else UNKNOWN.
+LIVE_KIND = "book_mid"
+CLOSES_KIND = dict(arcus="oracle", tradexyz="last_trade", lighter_rh="last_trade",
+                   risex="last_trade", txflow="last_trade", hyperliquid_native="last_trade")
+
+
+def history_kind(leg):
+    k = (leg.extra or {}).get("closes_kind")
+    return k or CLOSES_KIND.get(leg.row.get("exchange_id"), "UNKNOWN")
+
+
+def price_source_reason(long, short):
+    """PRICE_SOURCE_MISMATCH when either leg's history is not the live kind (book mid),
+    else None. Mark / oracle / last-trade history may inform risk, never the entry."""
+    kinds = {name: history_kind(leg) for name, leg in (("long", long), ("short", short))}
+    if all(k == LIVE_KIND for k in kinds.values()):
+        return None
+    return reason(DATA, "PRICE_SOURCE_MISMATCH",
+                  "gap now from book mids, history from %s / %s closes; a synchronized "
+                  "book-mid history is required" % (kinds["long"], kinds["short"]))
+
 
 def episodes(gaps, baseline, deviation, max_hold_h):
     """(returned, total, hours to return) of past moves at least `deviation` above the
@@ -46,6 +72,9 @@ def evaluate(long, short, size, cfg, at, k_entry=2.0):
     if not cm.price_history_ok(gaps):
         out["reasons"].append(reason(DATA, "PRICE_HISTORY_MISSING",
                                      "%d/168 matched hourly closes" % len(gaps)))
+    mismatch = price_source_reason(long, short)
+    if mismatch:
+        out["reasons"].append(mismatch)
     if out["reasons"]:
         return out
     c, why = cm.costs(long, short, size)
