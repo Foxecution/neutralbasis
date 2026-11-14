@@ -1,0 +1,847 @@
+{
+ "label": "PAPER PnL decomposition (simulated); pending funding never counted",
+ "dataset": "C:\\Users\\W10\\nb-benchmark\\pilot-2026-11-10_12\\dataset.sqlite3",
+ "sha256_before": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+ "sha256_after": "5fb3f25aa01ad2a3fdf79251be16ebebdcb6f9c76872e6cfb10925b27711510d",
+ "unchanged": true,
+ "trades": [
+  {
+   "pilot": "LOOSE",
+   "id": "w0a409c9e8d004151950e7b7d07b316f3",
+   "strategy": "funding",
+   "asset": "SOL",
+   "long": "RISEx",
+   "short": "Lighter",
+   "opened_utc": "2026-11-10 16:30:22.543Z",
+   "closed_utc": "2026-11-11 13:30:57.361Z",
+   "hold_h": 21.0097,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -0.8667163769997863,
+   "slippage": 0.807706376999672,
+   "market_move": -0.05901000000011436,
+   "fees": 1.2751341428166898,
+   "funding_settled": 0.30627387124196087,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 42,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": -1.835576648574515,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 1.4028747195936502,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.0828405198163615,
+   "realized_carry_per_h": 0.014577756170742435,
+   "hours_to_repay_costs_at_realized_carry": 142.9,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w133f1503c4764fb28abbadce48a1d4cc",
+   "strategy": "funding",
+   "asset": "DOGE",
+   "long": "Hyperliquid",
+   "short": "Extended",
+   "opened_utc": "2026-11-10 16:57:07.928Z",
+   "closed_utc": "2026-11-11 13:31:07.356Z",
+   "hold_h": 20.5665,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -1.3949947362999566,
+   "slippage": 0.8091047362999673,
+   "market_move": -0.5858899999999894,
+   "fees": 1.350950910074665,
+   "funding_settled": 0.4101343083167347,
+   "funding_settled_est": 0.069967648011145,
+   "funding_payments": {
+    "settled": 31,
+    "settled_estimated_price": 9
+   },
+   "funding_pending_not_counted": 2,
+   "net": -2.265843690046742,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.042524937745483826,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.1600556463746323,
+   "realized_carry_per_h": 0.02334387332628703,
+   "hours_to_repay_costs_at_realized_carry": 92.5,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w60c544f9d8ab401aaed5591506b944d9",
+   "strategy": "funding",
+   "asset": "ONDO",
+   "long": "RISEx",
+   "short": null,
+   "opened_utc": "2026-11-10 21:11:57.143Z",
+   "closed_utc": "2026-11-10 21:12:07.275Z",
+   "hold_h": 0.0028,
+   "legs_filled": 1,
+   "outcome": "LEG_RECOVERY",
+   "close_reason": "Bacak kurtarma: Dolum olmadı: defter %0,1 fiyat sınırı içinde emir boyutunu karşılamadı",
+   "price_pnl": -0.007001279999998555,
+   "slippage": 0.0055012799999987205,
+   "market_move": -0.0014999999999998348,
+   "fees": 0.006603840143999999,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 0,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": -0.013605120143998554,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": null,
+   "predicted_horizon_h": null,
+   "execution_cost": 0.01210512014399872,
+   "realized_carry_per_h": 0.0,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w9c163487c3d34ba49c749421cb7d367c",
+   "strategy": "funding",
+   "asset": "ONDO",
+   "long": "RISEx",
+   "short": "Hyperliquid",
+   "opened_utc": "2026-11-10 22:12:39.898Z",
+   "closed_utc": "2026-11-11 13:31:15.097Z",
+   "hold_h": 15.3098,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": 0.008768220000001103,
+   "slippage": 0.009981779999998497,
+   "market_move": 0.0187499999999996,
+   "fees": 0.016620210333,
+   "funding_settled": 0.005756118259752691,
+   "funding_settled_est": 0.000377605684635102,
+   "funding_payments": {
+    "settled": 25,
+    "settled_estimated_price": 4
+   },
+   "funding_pending_not_counted": 1,
+   "net": -0.0017182663886111046,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.0008862578942099636,
+   "predicted_horizon_h": null,
+   "execution_cost": 0.026601990332998496,
+   "realized_carry_per_h": 0.0004006409606985302,
+   "hours_to_repay_costs_at_realized_carry": 66.4,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "STRICT",
+   "id": "w5ace1deff560435e9bd7cc995747da1a",
+   "strategy": "convergence",
+   "asset": "WLD",
+   "long": "LighterCore",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 02:28:51.415Z",
+   "closed_utc": "2026-11-11 02:29:45.911Z",
+   "hold_h": 0.0151,
+   "legs_filled": 2,
+   "outcome": "STRATEGY_EXIT",
+   "close_reason": "Fiyat farkı normal seviyesine döndü",
+   "price_pnl": 1.4037348639000755,
+   "slippage": 1.2182351360998511,
+   "market_move": 2.6219699999999264,
+   "fees": 1.0590265583257918,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 0,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": 0.34470830557428367,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.5085860890666644,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.277261694425643,
+   "realized_carry_per_h": 0.0,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "wde49395b3bdf4807b034a2f835864eb0",
+   "strategy": "funding",
+   "asset": "XRP",
+   "long": "RISEx",
+   "short": "Lighter",
+   "opened_utc": "2026-11-11 13:38:29.762Z",
+   "closed_utc": "2026-11-11 19:46:28.960Z",
+   "hold_h": 6.1331,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -0.9734392662000482,
+   "slippage": 0.8122962662000448,
+   "market_move": -0.16114300000000337,
+   "fees": 1.30078457272457,
+   "funding_settled": 0.003023997015689007,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 12,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": -2.271199841908929,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.7427518405023977,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.1130808389246147,
+   "realized_carry_per_h": 0.0004930609009400456,
+   "hours_to_repay_costs_at_realized_carry": 4285.6,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w88e01e1190be4ef9a3885f3cb79a67b8",
+   "strategy": "funding",
+   "asset": "PUMP",
+   "long": "Hyperliquid",
+   "short": "RISEx",
+   "opened_utc": "2026-11-11 13:40:57.363Z",
+   "closed_utc": "2026-11-11 19:46:37.538Z",
+   "hold_h": 6.0945,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -1.7846835551000808,
+   "slippage": 1.3681620551001454,
+   "market_move": -0.4165214999999354,
+   "fees": 1.4861073805715548,
+   "funding_settled": 0.11133072577443713,
+   "funding_settled_est": -0.012503837283702503,
+   "funding_payments": {
+    "settled": 11,
+    "settled_estimated_price": 1
+   },
+   "funding_pending_not_counted": 0,
+   "net": -3.171964047180901,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.08151768504827367,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.8542694356717,
+   "realized_carry_per_h": 0.016215768585775513,
+   "hours_to_repay_costs_at_realized_carry": 176.0,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w2e5b87496e7d41dea24746a16c69867d",
+   "strategy": "funding",
+   "asset": "ONDO",
+   "long": "RISEx",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 13:59:45.544Z",
+   "closed_utc": "2026-11-11 19:46:48.906Z",
+   "hold_h": 5.7843,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -2.635116913999976,
+   "slippage": 1.475836913999863,
+   "market_move": -1.159280000000113,
+   "fees": 1.0928088889707,
+   "funding_settled": -0.036832659875618415,
+   "funding_settled_est": 0.012994848485189999,
+   "funding_payments": {
+    "settled": 11,
+    "settled_estimated_price": 1
+   },
+   "funding_pending_not_counted": 0,
+   "net": -3.7517636143611046,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.09150382257599954,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.568645802970563,
+   "realized_carry_per_h": -0.004121146154726429,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w21b16587845c49f9b91c07299a72d080",
+   "strategy": "funding",
+   "asset": "BTC",
+   "long": "RISEx",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 15:05:27.130Z",
+   "closed_utc": "2026-11-11 19:47:07.282Z",
+   "hold_h": 4.6945,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -0.7627676270197377,
+   "slippage": 0.5451676270197379,
+   "market_move": -0.2175999999999998,
+   "fees": 1.105932000546144,
+   "funding_settled": 0.13252537179051777,
+   "funding_settled_est": 0.013000405039479001,
+   "funding_payments": {
+    "settled": 7,
+    "settled_estimated_price": 1
+   },
+   "funding_pending_not_counted": 0,
+   "net": -1.723173850735885,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.14277102057798907,
+   "predicted_horizon_h": null,
+   "execution_cost": 1.6510996275658818,
+   "realized_carry_per_h": 0.03099929426849548,
+   "hours_to_repay_costs_at_realized_carry": 53.3,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w83d0ffbb92924c0aad2a05ff7e7c078a",
+   "strategy": "funding",
+   "asset": "AVAX",
+   "long": "LighterCore",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 15:20:46.619Z",
+   "closed_utc": "2026-11-11 19:47:18.105Z",
+   "hold_h": 4.4421,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": 0.2252337139000007,
+   "slippage": 0.9995062861000592,
+   "market_move": 1.22474000000006,
+   "fees": 1.0613530413199639,
+   "funding_settled": 0.5682464323712587,
+   "funding_settled_est": -0.031961462734079994,
+   "funding_payments": {
+    "settled": 7,
+    "settled_estimated_price": 1
+   },
+   "funding_pending_not_counted": 0,
+   "net": -0.29983435778278444,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.29702090860792574,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.0608593274200233,
+   "realized_carry_per_h": 0.12072835842133103,
+   "hours_to_repay_costs_at_realized_carry": 17.1,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w166185326006472e91ec2f30ad0a405e",
+   "strategy": "convergence",
+   "asset": "SUI",
+   "long": "Extended",
+   "short": "LighterCore",
+   "opened_utc": "2026-11-11 16:08:11.105Z",
+   "closed_utc": "2026-11-11 16:10:46.895Z",
+   "hold_h": 0.0433,
+   "legs_filled": 2,
+   "outcome": "STRATEGY_EXIT",
+   "close_reason": "Fark ortalama/kesişim bölgesine geldi; kapanış sonrası net hedef sağlandı",
+   "price_pnl": 1.8116197888003878,
+   "slippage": 0.8901802111995516,
+   "market_move": 2.701799999999939,
+   "fees": 1.060496534897972,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 0,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": 0.7511232539024157,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 1.2651001624637903,
+   "predicted_horizon_h": null,
+   "execution_cost": 1.9506767460975236,
+   "realized_carry_per_h": 0.0,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w370bde219a0c458a97ba68bb626ed2d7",
+   "strategy": "funding",
+   "asset": "SOL",
+   "long": "RISEx",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 17:08:28.752Z",
+   "closed_utc": "2026-11-11 19:33:53.796Z",
+   "hold_h": 2.4236,
+   "legs_filled": 2,
+   "outcome": "STRATEGY_EXIT",
+   "close_reason": "Funding avantajı tersine döndü",
+   "price_pnl": -0.34238659509975844,
+   "slippage": 0.8139865950998322,
+   "market_move": 0.47160000000007374,
+   "fees": 1.09864901684523,
+   "funding_settled": -0.00730712823533396,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 4,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": -1.4483427401803226,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.6022310660282237,
+   "predicted_horizon_h": null,
+   "execution_cost": 1.9126356119450623,
+   "realized_carry_per_h": -0.0030149604584386158,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "wa375919fbb644f69b6f7c8db2e0e002e",
+   "strategy": "convergence",
+   "asset": "UNI",
+   "long": "Extended",
+   "short": null,
+   "opened_utc": "2026-11-11 17:23:18.600Z",
+   "closed_utc": "2026-11-11 17:23:34.794Z",
+   "hold_h": 0.0045,
+   "legs_filled": 1,
+   "outcome": "LEG_RECOVERY",
+   "close_reason": "Bacak kurtarma: Dolum olmadı: defter %0,1 fiyat sınırı içinde emir boyutunu karşılamadı",
+   "price_pnl": 1.4026611880000655,
+   "slippage": 0.5463138119999371,
+   "market_move": 1.9489750000000026,
+   "fees": 0.4992969899405,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 0,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": 0.9033641980595655,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": null,
+   "predicted_horizon_h": null,
+   "execution_cost": 1.045610801940437,
+   "realized_carry_per_h": 0.0,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "wa4b625a15625457cbeb78add5e6348b2",
+   "strategy": "funding",
+   "asset": "DOGE",
+   "long": "Hyperliquid",
+   "short": "Extended",
+   "opened_utc": "2026-11-11 19:36:11.970Z",
+   "closed_utc": "2026-11-11 19:47:31.836Z",
+   "hold_h": 0.1889,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -0.9848722000001005,
+   "slippage": 0.7512721999996641,
+   "market_move": -0.23360000000043635,
+   "fees": 1.399019066458,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 0,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 1,
+   "net": -2.3838912664581002,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.062381445796740986,
+   "predicted_horizon_h": null,
+   "execution_cost": 2.150291266457664,
+   "realized_carry_per_h": 0.0,
+   "hours_to_repay_costs_at_realized_carry": null,
+   "label": "PAPER simulated trade; not trading PnL"
+  },
+  {
+   "pilot": "LOOSE",
+   "id": "w25c733a058d049c2abd595f5c5edca7b",
+   "strategy": "funding",
+   "asset": "BTC",
+   "long": "RISEx",
+   "short": "Lighter",
+   "opened_utc": "2026-11-11 19:49:52.038Z",
+   "closed_utc": "2026-11-11 20:14:29.495Z",
+   "hold_h": 0.4104,
+   "legs_filled": 2,
+   "outcome": "MANUAL_CLOSE",
+   "close_reason": "Kullanıcı paper kapatma talebi",
+   "price_pnl": -0.7040081016001289,
+   "slippage": 0.5796881016003248,
+   "market_move": -0.12431999999980414,
+   "fees": 1.3008813839442,
+   "funding_settled": 0.03805405354479062,
+   "funding_settled_est": 0.0,
+   "funding_payments": {
+    "settled": 2,
+    "settled_estimated_price": 0
+   },
+   "funding_pending_not_counted": 0,
+   "net": -1.9668354319995383,
+   "net_reconciles": true,
+   "funding_column_reconciles": true,
+   "predicted_net_at_open": 0.07542447597256918,
+   "predicted_horizon_h": null,
+   "execution_cost": 1.8805694855445247,
+   "realized_carry_per_h": 0.09272322651032891,
+   "hours_to_repay_costs_at_realized_carry": 20.3,
+   "label": "PAPER simulated trade; not trading PnL"
+  }
+ ],
+ "aggregate": {
+  "all": {
+   "trades": 15,
+   "net": -19.134553,
+   "market_move": 6.02897,
+   "slippage": 11.632939,
+   "fees": 15.113665,
+   "funding_settled": 1.531205,
+   "funding_settled_est": 0.051875,
+   "execution_cost": 26.746604,
+   "by_outcome": {
+    "MANUAL_CLOSE": {
+     "trades": 10,
+     "net": -19.67180101543711
+    },
+    "LEG_RECOVERY": {
+     "trades": 2,
+     "net": 0.889759077915567
+    },
+    "STRATEGY_EXIT": {
+     "trades": 3,
+     "net": -0.3525111807036232
+    }
+   },
+   "two_leg_net": -20.024312,
+   "two_leg_wins": 2,
+   "leg_recovery_net": 0.889759,
+   "predicted_vs_realized": [
+    [
+     "SOL",
+     1.4028747195936502,
+     -1.8356,
+     null,
+     21.0097
+    ],
+    [
+     "DOGE",
+     0.042524937745483826,
+     -2.2658,
+     null,
+     20.5665
+    ],
+    [
+     "ONDO",
+     null,
+     -0.0136,
+     null,
+     0.0028
+    ],
+    [
+     "ONDO",
+     0.0008862578942099636,
+     -0.0017,
+     null,
+     15.3098
+    ],
+    [
+     "WLD",
+     0.5085860890666644,
+     0.3447,
+     null,
+     0.0151
+    ],
+    [
+     "XRP",
+     0.7427518405023977,
+     -2.2712,
+     null,
+     6.1331
+    ],
+    [
+     "PUMP",
+     0.08151768504827367,
+     -3.172,
+     null,
+     6.0945
+    ],
+    [
+     "ONDO",
+     0.09150382257599954,
+     -3.7518,
+     null,
+     5.7843
+    ],
+    [
+     "BTC",
+     0.14277102057798907,
+     -1.7232,
+     null,
+     4.6945
+    ],
+    [
+     "AVAX",
+     0.29702090860792574,
+     -0.2998,
+     null,
+     4.4421
+    ],
+    [
+     "SUI",
+     1.2651001624637903,
+     0.7511,
+     null,
+     0.0433
+    ],
+    [
+     "SOL",
+     0.6022310660282237,
+     -1.4483,
+     null,
+     2.4236
+    ],
+    [
+     "UNI",
+     null,
+     0.9034,
+     null,
+     0.0045
+    ],
+    [
+     "DOGE",
+     0.062381445796740986,
+     -2.3839,
+     null,
+     0.1889
+    ],
+    [
+     "BTC",
+     0.07542447597256918,
+     -1.9668,
+     null,
+     0.4104
+    ]
+   ]
+  },
+  "funding": {
+   "trades": 12,
+   "net": -21.133749,
+   "market_move": -1.243775,
+   "slippage": 8.97821,
+   "fees": 12.494844,
+   "funding_settled": 1.531205,
+   "funding_settled_est": 0.051875,
+   "execution_cost": 21.473055,
+   "by_outcome": {
+    "MANUAL_CLOSE": {
+     "trades": 10,
+     "net": -19.67180101543711
+    },
+    "LEG_RECOVERY": {
+     "trades": 1,
+     "net": -0.013605120143998554
+    },
+    "STRATEGY_EXIT": {
+     "trades": 1,
+     "net": -1.4483427401803226
+    }
+   },
+   "two_leg_net": -21.120144,
+   "two_leg_wins": 0,
+   "leg_recovery_net": -0.013605,
+   "predicted_vs_realized": [
+    [
+     "SOL",
+     1.4028747195936502,
+     -1.8356,
+     null,
+     21.0097
+    ],
+    [
+     "DOGE",
+     0.042524937745483826,
+     -2.2658,
+     null,
+     20.5665
+    ],
+    [
+     "ONDO",
+     null,
+     -0.0136,
+     null,
+     0.0028
+    ],
+    [
+     "ONDO",
+     0.0008862578942099636,
+     -0.0017,
+     null,
+     15.3098
+    ],
+    [
+     "XRP",
+     0.7427518405023977,
+     -2.2712,
+     null,
+     6.1331
+    ],
+    [
+     "PUMP",
+     0.08151768504827367,
+     -3.172,
+     null,
+     6.0945
+    ],
+    [
+     "ONDO",
+     0.09150382257599954,
+     -3.7518,
+     null,
+     5.7843
+    ],
+    [
+     "BTC",
+     0.14277102057798907,
+     -1.7232,
+     null,
+     4.6945
+    ],
+    [
+     "AVAX",
+     0.29702090860792574,
+     -0.2998,
+     null,
+     4.4421
+    ],
+    [
+     "SOL",
+     0.6022310660282237,
+     -1.4483,
+     null,
+     2.4236
+    ],
+    [
+     "DOGE",
+     0.062381445796740986,
+     -2.3839,
+     null,
+     0.1889
+    ],
+    [
+     "BTC",
+     0.07542447597256918,
+     -1.9668,
+     null,
+     0.4104
+    ]
+   ]
+  },
+  "convergence": {
+   "trades": 3,
+   "net": 1.999196,
+   "market_move": 7.272745,
+   "slippage": 2.654729,
+   "fees": 2.61882,
+   "funding_settled": 0.0,
+   "funding_settled_est": 0.0,
+   "execution_cost": 5.273549,
+   "by_outcome": {
+    "STRATEGY_EXIT": {
+     "trades": 2,
+     "net": 1.0958315594766994
+    },
+    "LEG_RECOVERY": {
+     "trades": 1,
+     "net": 0.9033641980595655
+    }
+   },
+   "two_leg_net": 1.095832,
+   "two_leg_wins": 2,
+   "leg_recovery_net": 0.903364,
+   "predicted_vs_realized": [
+    [
+     "WLD",
+     0.5085860890666644,
+     0.3447,
+     null,
+     0.0151
+    ],
+    [
+     "SUI",
+     1.2651001624637903,
+     0.7511,
+     null,
+     0.0433
+    ],
+    [
+     "UNI",
+     null,
+     0.9034,
+     null,
+     0.0045
+    ]
+   ]
+  }
+ },
+ "drivers": {
+  "components_usd": {
+   "fees": -14.6078,
+   "slippage": -11.0811,
+   "market_move": 4.0815,
+   "funding_settled": 1.5831
+  },
+  "ranked_reducers": [
+   [
+    "fees",
+    -14.6078
+   ],
+   [
+    "slippage",
+    -11.0811
+   ]
+  ],
+  "manual_close": {
+   "trades": 10,
+   "net": -19.6718,
+   "median_hold_h": 6.0945,
+   "hours_to_repay_costs_at_realized_carry": [
+    17.1,
+    20.3,
+    53.3,
+    66.4,
+    92.5,
+    142.9,
+    176.0,
+    4285.6
+   ]
+  }
+ }
+}

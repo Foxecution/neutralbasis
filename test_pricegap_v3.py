@@ -146,6 +146,55 @@ class ForensicToolTests(unittest.TestCase):
         self.assertAlmostEqual(a["planned_vs_filled"]["long"]["worse_bp"], 1.0, places=1)
 
 
+class PnlReviewTests(unittest.TestCase):
+    """V3 phase F: decomposition never counts pending funding and never calls a leg
+    recovery a strategy result (MOCK dataset)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.db = os.path.join(self.dir.name, "d.sqlite3")
+        make_dataset(self.db)
+        c = sqlite3.connect(self.db)
+        op = T0 + 5000
+        body = dict(slippage=0.8, pending_funding=[dict(venue="A", at=op + 7200)])
+        c.execute("insert into trades values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("LOOSE", "wF", 2, "funding", "FFF", "A", "B", op, op + 3600, 1000.0,
+                   -0.5, 0.3, 1.2, -0.5 + 0.3 - 1.2, "Kullanıcı paper kapatma talebi", 0,
+                   json.dumps(body)))
+        for i, (kind, amt) in enumerate((("funding", 0.25), ("funding_estimated", 0.05),
+                                         ("price_pnl", -0.5), ("fees", -1.2))):
+            c.execute("insert into ledger_events values(?,?,?,?,?,?,?,?)",
+                      ("LOOSE", "k%d" % i, op + 100, kind, "wF", "A", amt, ""))
+        for i, side in enumerate(("long", "short")):
+            c.execute("insert into events values(?,?,?,?,?)",
+                      ("LOOSE", 100 + i, op + 1 + i, "WIDE_FILL",
+                       json.dumps(dict(position="wF", leg=dict(venue="AB"[i], side=side)))))
+        c.commit()
+        c.close()
+        from tools import paper_pnl_review as pr
+        with netguard.offline() as self.net:
+            self.rep = pr.run(self.db)
+        self.t = {r["id"]: r for r in self.rep["trades"]}
+
+    def test_pending_funding_is_listed_never_added(self):
+        f = self.t["wF"]
+        self.assertEqual(f["funding_pending_not_counted"], 1)
+        self.assertAlmostEqual(f["funding_settled"] + f["funding_settled_est"], 0.3)
+        self.assertTrue(f["net_reconciles"])
+        self.assertTrue(f["funding_column_reconciles"])
+        self.assertEqual(f["outcome"], "MANUAL_CLOSE")
+        self.assertAlmostEqual(f["market_move"], -0.5 + 0.8)
+        self.assertEqual(self.net, [])
+        self.assertTrue(self.rep["unchanged"])
+
+    def test_leg_recovery_is_kept_apart(self):
+        self.assertEqual(self.t["wC"]["outcome"], "LEG_RECOVERY")
+        agg = self.rep["aggregate"]["convergence"]
+        self.assertEqual(agg["by_outcome"]["LEG_RECOVERY"]["trades"], 1)
+        self.assertAlmostEqual(agg["two_leg_net"] + agg["leg_recovery_net"], agg["net"])
+
+
 class LegSkewTests(unittest.TestCase):
     def test_within_limit_passes(self):
         self.assertIsNone(gates.leg_skew_reason(dict(received=100.0, ts=99.0),

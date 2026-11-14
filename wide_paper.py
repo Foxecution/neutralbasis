@@ -110,8 +110,15 @@ WIDE_DEFAULTS = dict(
     # (configured floor or measured p90 round trip) is the time one leg stands unhedged.
     # An entry whose expected delay exceeds this is not started (fail-closed).
     wide_max_leg_latency_s=3.0,
+    # V3: the expected-delay check above does not bound the REAL time: a stalled
+    # scheduler or a slow book read can still leave the first leg alone longer. When the
+    # first leg has stood alone longer than this before the second is sent, the second
+    # is not sent and the first goes to recovery (HEDGE_TIMEOUT, a LEG_RECOVERY). A
+    # second leg whose own fill ran past it is kept (it is the hedge) and flagged.
+    wide_max_unhedged_s=5.0,
 )
 UNSYNCHRONIZED_EXECUTION = "UNSYNCHRONIZED_EXECUTION"
+HEDGE_TIMEOUT = "HEDGE_TIMEOUT"
 # Reasons a TxFlow leg is held that need realized TxFlow payments, which no public
 # endpoint gives; lifted only with wide_txflow_paper.
 TXFLOW_PAYMENT_EVIDENCE = (
@@ -186,6 +193,7 @@ LIMITS = dict(
     wide_max_breakeven_hours=(1, 168),
     wide_funding_realization=(0.05, 1),
     wide_max_leg_latency_s=(0.5, 60),
+    wide_max_unhedged_s=(1, 120),
 )
 # A single leg's adverse move over the hold may use at most this share of its own
 # liquidation distance; the other venue's profit does not protect it.
@@ -2687,6 +2695,9 @@ class WidePaper:
         p90 = seen[int(0.9 * (len(seen) - 1))] if seen else 0.0
         return max(self.latency_ms / 1000, p90)
 
+    def unhedged_cap(self):
+        return float(self.cfg.get("wide_max_unhedged_s", WIDE_DEFAULTS["wide_max_unhedged_s"]))
+
     def leg_latency_reason(self, c):
         """UNSYNCHRONIZED_EXECUTION text when a leg venue's expected order delay exceeds
         wide_max_leg_latency_s, else None. The legs fill one after the other, so that
@@ -2822,6 +2833,14 @@ class WidePaper:
             for venue, side in ((c["long"], "long"), (c["short"], "short")):
                 buy = side == "long"
                 self.sleep(self.latency(venue))
+                if p["legs"]:
+                    alone = now() - p["legs"][0]["entered"]
+                    if alone > self.unhedged_cap():
+                        # Fail-closed on the REAL clock: the decision's prices are this
+                        # old; the filled leg is closed by recovery, nothing more is sent.
+                        raise ValueError(
+                            "%s: ilk bacak %.1f sn hedgesiz kaldı > %.1f sn; ikinci bacak "
+                            "gönderilmedi" % (HEDGE_TIMEOUT, alone, self.unhedged_cap()))
                 planned = c["entry_long"] if buy else c["entry_short"]
                 limit = planned * (1 + FILL_TOLERANCE if buy else 1 - FILL_TOLERANCE)
                 got, px, b = self.fill(venue, c["asset"], qty, buy, limit, lots,
@@ -2887,6 +2906,13 @@ class WidePaper:
             # Hedge exposure: how long the first leg stood alone before the second filled
             # (reported per trade; the pre-entry latency gate bounds its expectation).
             p["hedge_gap_s"] = p["legs"][1]["entered"] - p["legs"][0]["entered"]
+            if p["hedge_gap_s"] > self.unhedged_cap():
+                # The second leg's own fill ran past the cap: it IS the hedge, so it is
+                # kept, but the exposure is flagged and reported.
+                p["hedge_gap_breach"] = True
+                self.events("HEDGE_GAP_BREACH",
+                            "İkinci bacak %.1f sn sonra doldu (sınır %.1f sn)"
+                            % (p["hedge_gap_s"], self.unhedged_cap()), position=p["id"])
             p["status"] = "OPEN"
             self.persist()
             self.events(
