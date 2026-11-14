@@ -30,10 +30,10 @@ reconnect, restart, clock jump) -> VALID again only on a fresh snapshot.
 import math
 
 PREV_SEQ, SNAPSHOT_ONLY = "PREV_SEQ", "SNAPSHOT_ONLY"
-SEQ_MODEL = dict(txflow=PREV_SEQ, lighter_rh=PREV_SEQ, hyperliquid=SNAPSHOT_ONLY,
-                 tradexyz=SNAPSHOT_ONLY)
+SEQ_MODEL = dict(txflow=PREV_SEQ, lighter_rh=PREV_SEQ, lighter_core=PREV_SEQ,
+                 hyperliquid=SNAPSHOT_ONLY, tradexyz=SNAPSHOT_ONLY)
 BOOK_CHANNELS = dict(txflow="l2BookDepth", hyperliquid="l2Book", tradexyz="l2Book",
-                     lighter_rh="order_book")
+                     lighter_rh="order_book", lighter_core="order_book")
 
 NO_SNAPSHOT, VALID, RESYNC_NEEDED = "NO_SNAPSHOT", "VALID", "RESYNC_NEEDED"
 # No venue checksum is verified (formats not documented / not implemented). A checksum a
@@ -98,8 +98,11 @@ def _lighter(msg):
                  asks=_lv(ob.get("asks"), "price", "size"))]
 
 
+# lighter_core: a SEPARATE venue (own host, market ids, books) parsed with the same
+# Lighter frame reader; that its WS frames equal Lighter RH's is UNVERIFIED (same Lighter
+# API family per tools/phase1_recorder/clients/lighter.py; no frame ever recorded).
 NORMALIZERS = dict(txflow=_txflow, hyperliquid=_hyperliquid, tradexyz=_hyperliquid,
-                   lighter_rh=_lighter)
+                   lighter_rh=_lighter, lighter_core=_lighter)
 
 
 # ------------------------------------------------------------------ book

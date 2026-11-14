@@ -1,5 +1,15 @@
 # Phase C: synchronized L2 recorder (offline preparation, V3)
 
+## C3 adapter preparation
+
+`v2/l2_adapters.py` now provides offline-testable Hyperliquid, Lighter Core and
+Lighter RH adapters. Each session uses an injected connection and preserves venue
+identity, raw book frames, acknowledgements, errors and connection evidence.
+Reconnect tests cover fresh snapshots and sequence gaps. Error-frame tests advance
+the replay clock past the error and check that every later sample has no usable
+book until recovery. Live transport and venue-format verification remain pending.
+The earlier open-item list below records the preceding C2 checkpoint.
+
 **Status: architecture, storage, integrity, replay and provenance implemented and tested
 OFFLINE. No connection was opened, no recorder was started, and no live source exists in
 the code.**

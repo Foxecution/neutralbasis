@@ -260,9 +260,14 @@ def code_attestation():
 def adapter_attestation(adapter):
     """An adapter is a module (or object) with NAME, VERSION and a source file; its code
     hash is computed here from that file, so a caller cannot simply state it."""
-    f = getattr(adapter, "__file__", None) or getattr(type(adapter), "__module__", None)
+    import sys
+    f = getattr(adapter, "__file__", None)
+    if f is None:
+        mod = sys.modules.get(getattr(type(adapter), "__module__", ""), None)
+        f = getattr(mod, "__file__", None)
     return dict(name=getattr(adapter, "NAME", None), version=getattr(adapter, "VERSION", None),
-                file=str(f) if f else None, code_sha256=_sha_file(f) if f else None)
+                venue=getattr(adapter, "VENUE", None), file=str(f) if f else None,
+                code_sha256=_sha_file(f) if f else None)
 
 
 def load_approved(path=APPROVED_FILE):
@@ -418,6 +423,16 @@ class L2Store:
                                asset=str(market), received=self.clock(), source_ts=None,
                                payload=dict(frame=text), **self._common()))
 
+    def venue_frame(self, venue, text):
+        """A raw frame of a recorded venue that belongs to no market (pong, ack, error,
+        malformed): kept verbatim for liveness and audit."""
+        if venue not in {v for v, _ in self.registry.wanted()}:
+            self.stats["refused_unverified"] += 1
+            return False
+        return self._emit(dict(schema=RAW_SCHEMA, kind="raw_venue_frame", venue=venue,
+                               received=self.clock(), payload=dict(frame=text),
+                               **self._common()))
+
     def connection(self, kind, venue, detail=None, endpoint=None, transport=None):
         """connect records carry the endpoint URL and transport evidence (e.g. the TLS
         peer certificate sha256 and the server Date header) for the provenance check."""
@@ -505,7 +520,22 @@ def _manifest(root):
 
 
 MAX_APPARENT_LATENCY_S = 2.0
-ENDPOINT_VENUE = dict(tradexyz="hyperliquid")       # tradeXYZ is served by Hyperliquid's WS
+
+
+def _venue_frame_problem(venue, text):
+    """Why a venue-level frame should drop that venue's books (None = harmless)."""
+    try:
+        msg = json.loads(text or "")
+    except ValueError:
+        return "VENUE_FRAME_UNPARSEABLE"
+    try:
+        l2_book.normalize(venue, msg)
+    except l2_book.MalformedFrame:
+        return "VENUE_FRAME_MALFORMED"
+    if isinstance(msg, dict) and ("error" in msg or msg.get("channel") == "error" or
+                                  "error" in str(msg.get("type") or "")):
+        return "VENUE_ERROR_FRAME"
+    return None
 
 
 class _Audit:
@@ -699,7 +729,7 @@ def example_complete_evidence():
 
 def evidence_reasons(ev, approved):
     """Why a session that DECLARES itself live is not proven live (empty = proven)."""
-    from v2 import ws_readonly
+    from v2 import l2_adapters
     out = ["EVIDENCE_MISSING %s" % k for k in EVIDENCE_ITEMS if k not in ev]
     if "chain" in ev and not ev["chain"].get("ok"):
         out.append("EVIDENCE_CHAIN_BROKEN")
@@ -710,7 +740,7 @@ def evidence_reasons(ev, approved):
     if "adapter" in ev and ev["adapter"].get("code_sha256") not in approved:
         out.append("EVIDENCE_ADAPTER_NOT_APPROVED")
     for v, url in (ev.get("endpoints") or {}).items():
-        allowed = ws_readonly.VENUES.get(ENDPOINT_VENUE.get(v, v), {}).get("url")
+        allowed = l2_adapters.ENDPOINTS.get(v)
         if url != allowed:
             out.append("EVIDENCE_ENDPOINT_NOT_ALLOWED %s" % v)
         if not (ev.get("transport") or {}).get(v):
@@ -808,7 +838,7 @@ class StoreReplay:
                 invalidate("RECONNECT", r.get("venue"))
                 alive.pop(r.get("venue"), None)
                 continue
-            if kind != "raw_frame":
+            if kind not in ("raw_frame", "raw_venue_frame"):
                 continue
             mono = r.get("mono")
             if last_wall is not None and isinstance(mono, (int, float)):
@@ -819,6 +849,14 @@ class StoreReplay:
             last_wall, last_mono = t, mono
             venue, market = r.get("venue"), str(r.get("asset"))
             alive[venue] = t
+            if kind == "raw_venue_frame":
+                # pong / ack / error / malformed frames: liveness only, but a frame that
+                # cannot be read or reports an error may hide a lost book update
+                why = _venue_frame_problem(venue, (r.get("payload") or {}).get("frame"))
+                if why:
+                    self.counts[why] += 1
+                    invalidate(why, venue)
+                continue
             key = (venue, market)
             if key not in books:
                 continue
