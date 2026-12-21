@@ -3,6 +3,9 @@
   python -m pilot.pilot_api configure   one-time: workspace on every selectable perp DEX
                                          (funding + convergence), documented fees
   python -m pilot.pilot_api mirror-fees copy the live engine's owner-entered taker fees
+  python -m pilot.pilot_api configure-pacrise
+                                         one-time: Pacifica x RISEx workspace only
+                                         ($1000 each, funding + convergence)
   python -m pilot.pilot_api report      write the current evidence to DATA/reports/
                                          (candidates, first decisive reasons, positions)
 
@@ -64,6 +67,40 @@ def configure():
                                            strategies=dict(funding=True, convergence=True)))
     print(json.dumps(dict(configured=sorted(venues), config=PILOT_CONFIG,
                           result=str(out)[:300]), indent=1))
+
+
+# Pacifica x RISEx PAPER test (owner request 2026-12-21: net profit after fees on these
+# two venues). Pacifica taker: public tier 0, GET api.pacifica.fi/api/v1/info/fees read
+# 2026-12-21 (0.0004); the engine's CCXT tariff is the same, so no Pacifica entry is
+# made. RISEx: the owner's own entry above (LIVE_USER_FEES); no RISEx document backs it.
+PACRISE_VENUES = ("Pacifica", "RISEx")
+PACRISE_CAPITAL = 1000.0  # USD of paper collateral per venue
+
+
+def pacrise_plan(state):
+    """The workspace body for the Pacifica x RISEx test, or SystemExit naming why the
+    engine cannot run it (a venue not selectable is never dropped silently)."""
+    choices = {c["venue"]: c for c in state["wide_paper"].get("workspace_choices") or []}
+    missing = [v for v in PACRISE_VENUES if not (choices.get(v) or {}).get("selectable")]
+    if missing:
+        hint = (" (start with Start-PacRise.ps1: NB_EXTRA_PERP_DEXES=Pacifica)"
+                if "Pacifica" in missing else "")
+        raise SystemExit("not selectable in this engine: %s%s" % (", ".join(missing), hint))
+    return dict(venues={v: PACRISE_CAPITAL for v in PACRISE_VENUES},
+                strategies=dict(funding=True, convergence=True))
+
+
+def configure_pacrise():
+    ident = get("/api/identity")
+    if ident.get("mode") != "PAPER" or ident.get("pid") == 5988:
+        raise SystemExit("not the PAPER pilot: %s" % ident)
+    body = pacrise_plan(get("/api/state"))
+    # Fees first: the workspace call starts a new period, so the fee entry is not a
+    # change inside it.
+    post("/api/wide_fees", dict(fees=dict(LIVE_USER_FEES)))
+    out = post("/api/wide_workspace", body)
+    print(json.dumps(dict(configured=sorted(body["venues"]), capital=PACRISE_CAPITAL,
+                          fees=LIVE_USER_FEES, result=str(out)[:300]), indent=1))
 
 
 def mirror_fees():
@@ -144,4 +181,5 @@ def report():
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    {"configure": configure, "report": report, "mirror-fees": mirror_fees}[sys.argv[1]]()
+    {"configure": configure, "configure-pacrise": configure_pacrise, "report": report,
+     "mirror-fees": mirror_fees}[sys.argv[1]]()
