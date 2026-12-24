@@ -75,13 +75,13 @@ ALIAS = {
 # cannot be confirmed as the same instrument there.
 CURVE = {"CL", "BZ", "NATGAS", "COPPER"}
 CONFIG = dict(
-    balance=1250.0, leg_usd=200.0, leverage=2.0, maintenance=0.05, slip_bps=0.5,
+    balance=1250.0, leg_usd=1000.0, leverage=5.0, maintenance=0.05, slip_bps=0.5,
     min_net_bps=5.0, fund_min_net_bps=10.0, sigmas=3.0, max_dev_bps=500.0, max_index_bps=25.0, max_mark_bps=200.0,
     window_h=72, min_span_h=6, min_obs=100, sample_s=180, base_every_s=300,
     converged_bps=2.0, stop_bps=40.0, max_hold_h=24, halt_loss=0.05,
     fund_hold_h=72, fund_repay_h=36, fund_window_h=24, fund_min_h=12, fund_share=0.8,
-    fund_max_hold_h=168, fund_stop_bps=80.0, fund_weak_h=2, fund_positions=2,
-    max_positions=4, max_skew_s=5, wait_s=240, frozen_s=900,
+    fund_max_hold_h=168, fund_stop_bps=80.0, fund_weak_h=2, fund_positions=1,
+    max_positions=2, max_skew_s=5, wait_s=240, frozen_s=900,
     tick_s=2, list_s=60, quote_s=15, save_s=30, check_s=3, cool_s=30, blind_s=60, keep_days=14,
 )
 

@@ -15,7 +15,8 @@ def utc(*a):
 
 
 T0 = utc(2026, 12, 21, 15, 1)
-CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0, sample_s=0, leg_usd=300.0, balance=1000.0,
+CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0, sample_s=0, leg_usd=300.0, leverage=2.0, balance=1000.0,
+           max_positions=4, fund_positions=2,
            min_net_bps=10.0, max_skew_s=15)
 A, B = "Lighter", "RISEx"
 
@@ -416,7 +417,7 @@ class StreamTests(unittest.TestCase):
     def test_extended_fill_uses_the_pushed_price_not_its_old_full_book(self):
         class S:
             top, alive, error = {"1": (199.99, 1.0, 200.01, 1.0)}, T0, None
-        stale = dict(data=dict(bid=[dict(price="99.9", qty="9")], ask=[dict(price="100.1", qty="9")]))
+        stale = dict(data=dict(bid=[dict(price="99.9", qty="90")], ask=[dict(price="100.1", qty="90")]))
         live = cg.Live(cg.CONFIG, get=lambda u: stale, clock=lambda: T0, streams={"Extended": S()})
         x = live.depth("X", ["Extended"], {"Extended": {"X": row(3.5)}})["Extended"]
         self.assertAlmostEqual(x["mid"], 200)

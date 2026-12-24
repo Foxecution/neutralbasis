@@ -31,7 +31,7 @@ Dört komisyon, iki makas ve kayma düşüldükten sonra fiyat farkında en az *
 
 ## Fiyat nasıl okunuyor
 - **Extended, Lighter, RISEx, QFEX:** canlı akış (en iyi alış/satış). Akış koparsa o borsanın bütün fiyatları silinir; eski fiyatla işlem yapılmaz.
-- **Sahte işlemden önce** iki borsanın tam defteri yeniden okunur, 200 $'lık miktarın gerçek maliyeti hesaplanır ve bütün şartlar bir daha sınanır. Kaybolan farklar raporda ayrıca sayılır.
+- **Sahte işlemden önce** iki borsanın tam defteri yeniden okunur, 1.000 $'lık miktarın gerçek maliyeti hesaplanır ve bütün şartlar bir daha sınanır. Kaybolan farklar raporda ayrıca sayılır.
 - **Extended'ın tam defteri bayat:** herkese açık defter dakikada bir yenileniyor (2026-12-24 ölçümü: 57 saniyeye kadar eski, 5-17 baz puan sapma). Fiyat yalnızca canlı akıştan alınır; defterden yalnızca miktarın maliyeti hesaplanır. RFQ pazarlarının defteri göstergedir, alınmaz.
 - **Variational:** fiyatlarını dakikada bir toplu yayımlıyor, her biri 4-63 saniye eski. Diğer borsanın **o andaki** fiyatıyla karşılaştırılır; sahte dolum bir sonraki kotasyonu bekler. Petrol, gaz ve bakır alınmaz: vade ayı yayımlanmıyor.
 
@@ -41,7 +41,7 @@ Dört komisyon, iki makas ve kayma düşüldükten sonra fiyat farkında en az *
 - **Hisse, endeks, emtia:** yeni işlem yalnızca QFEX takvimine göre seans açıkken; QFEX'te olmayan ABD hisselerinde AAPL'nin saatleri geçerli. Kore/Çin hisseleri, döviz ve henüz sınıfı belirsiz ürünler yalnızca izlenir.
 
 ## Para
-Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına 200 $, 2x, en çok 4 açık pozisyon (en çok 2'si fonlama). Borsalar arası aktarım yapılmaz. Toplam zarar %5 olunca yeni giriş durur. Ayarlar değişirse yeni dönem başlar; eski sonuç dosyada saklanır.
+Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına 200 $ teminat, 5x: **1.000 $'lık pozisyon**. Bir borsanın 250 $'ı tek bacağa yettiği için en çok 2 açık pozisyon (en çok 1'i fonlama). Bir bacak yaklaşık %15 ters giderse tasfiye sayılır ve o teminat silinir. 5x'e izin vermeyen pazarlarda işlem açılmaz. Borsalar arası aktarım yapılmaz. Toplam zarar %5 olunca yeni giriş durur. Ayarlar değişirse yeni dönem başlar; eski sonuç dosyada saklanır.
 
 ## Taker ücretleri (en düşük kademe, 2026-12-24)
 | Borsa | Ücret | Kaynak |
@@ -54,7 +54,7 @@ Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına 200 $, 2x, en 
 
 ## Bilinmeyenler
 - İki bacağın ikinci okumadaki fiyattan dolacağı varsayılır; gerçekte biri dolmayabilir. Variational fiyatı göstergedir; gerçek kotasyon emir anında oluşur.
-- Variational'ın en küçük miktar adımı public yanıtta yok (UNKNOWN; `/v1/instruments` ile doğrulanmalı).
+- Variational'ın en küçük miktar adımı ve pazar başına en yüksek kaldıracı public yanıtta yok (UNKNOWN; `/v1/instruments` ile doğrulanmalı).
 - Fonlama, her borsanın ödeme aralığında yayımlanan son **tahmini** oranla işlenir; gerçekleşmiş ödeme değildir. RISEx'te artı oranı long tarafın ödediği varsayılır; belgesinde açık yazmıyor.
 - Önceki PAPER pilotta (2026-11-10/12) 12 fonlama işleminin hiçbiri kâra geçmedi; masraf fonlamayı aştı. 36 saat şartı bunun için kondu, işe yarayacağı kanıtlanmadı.
 - Aynı pilottaki 3 fiyat farkı işlemi (+2,00 $) Extended'ın tam defterinden okunan fiyatlarla yapılmıştı. O defter bugün bayat; o gün de öyleyse kârın bir kısmı hayali olabilir. O günün defterleri olmadığı için UNKNOWN.
