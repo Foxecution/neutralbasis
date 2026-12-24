@@ -1,5 +1,5 @@
 @echo off
-rem 5 borsa fiyat farki (RISEx, Lighter, QFEX, Hyperliquid, TxFlow) - yalnizca PAPER. Public fiyat okur, emir gondermez.
+rem 7 borsa fonlama + fiyat farki - yalnizca PAPER. Public fiyat okur, emir gondermez.
 rem Ctrl+C ile durur; tekrar baslatinca kaldigi yerden devam eder.
 setlocal
 chcp 65001 >nul

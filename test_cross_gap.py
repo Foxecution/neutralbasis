@@ -1,4 +1,4 @@
-"""Five-exchange paper price-gap desk. Every price here is MOCK: these tests check mechanics
+"""Seven-exchange paper funding + price-gap desk. Every price here is MOCK: these tests check mechanics
 and accounting, they are not evidence that the strategy earns money."""
 import datetime as dt
 import json
@@ -14,18 +14,18 @@ def utc(*a):
 
 
 T0 = utc(2026, 12, 21, 15, 1)
-CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0)
+CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0, sample_s=0, leg_usd=300.0, balance=1400.0)
 A, B = "Lighter", "Hyperliquid"
 
 
 def q(ts, mid=100.0, half=1.0, index=100.0, funding=0.0):
     """MOCK executable quote: `half` bps from mid to the average fill price."""
-    return dict(at=ts, mid=mid, sell=mid * (1 - half / 1e4), buy=mid * (1 + half / 1e4), index=index, funding=funding)
+    return dict(at=ts, mid=mid, sell=mid * (1 - half / 1e4), buy=mid * (1 + half / 1e4), index=index, funding=funding, every=1.0)
 
 
 def row(fee, step=0.001, crypto=True, **kw):
     return dict(market="1", k=1, index=100.0, funding=0.0, step=step, fee=fee, volume=1e6, crypto=crypto,
-                minimum=0.0, lev=20.0, **kw)
+                minimum=0.0, lev=20.0, every=1.0, **kw)
 
 
 ROWS = {A: row(0.0), B: row(4.5)}
@@ -84,7 +84,7 @@ class SignalTests(Base):
         plain = d.edge(b[A], b[B], 0, 4.5, 0)["net"]
         b[A]["funding"] = 0.0002  # the long leg would pay 2 bps every hour, 48 bps in 24 h
         e = d.edge(b[A], b[B], 0, 4.5, 0)
-        self.assertAlmostEqual(e["funding_cost"], 48)
+        self.assertAlmostEqual(e["funding"], -48)
         self.assertAlmostEqual(e["net"], plain - 48)
         self.assertIsNone(d.scan(self.t, "X", b, ROWS, True))
         b[A]["funding"], b[B]["funding"] = 0.0, 0.0002  # now it would be received
@@ -111,6 +111,77 @@ class SignalTests(Base):
         self.assertIsNone(d.scan(self.t + 1002, "X", late, ROWS, True))
 
 
+class FundingTests(Base):
+    """MOCK rates: B (short) pays 3 bps an hour more than A for a day."""
+
+    def carry(self, rate=0.0003, hours=14, **cfg):
+        d = cg.Desk({**CFG, **cfg})
+        for i in range(hours * 4):
+            self.t = T0 + 900 * i
+            b = self.pair((-1) ** i * 0.5)
+            for x in b.values():  # a price that never moves is treated as a frozen book
+                for k in ("mid", "sell", "buy"):
+                    x[k] *= 1 + i / 1e6
+            b[A]["funding"], b[B]["funding"] = 0.0, rate if not callable(rate) else rate(i)
+            s = d.scan(self.t, "X", b, ROWS, True)
+        return d, s, b
+
+    def test_opens_when_funding_repays_the_costs_in_time(self):
+        d, s, b = self.carry()
+        self.assertEqual((s["why"], s["long"], s["short"]), ("FUNDING", A, B))
+        e = s["edge"]
+        self.assertAlmostEqual(e["funding"], 3 * 72, places=4)
+        self.assertAlmostEqual(e["net"], 3 * 72 - 15, delta=1.5)  # 9 fee, 4 spread, 2 slippage
+        self.assertAlmostEqual(e["repay_h"], 5, delta=0.5)
+
+    def test_refuses_short_history_weak_unstable_or_slow_funding(self):
+        self.assertIsNone(self.carry(hours=10)[1])
+        self.assertIsNone(self.carry(rate=0.00003)[1])  # 0.3 bps an hour needs 50 h
+        self.assertIsNone(self.carry(rate=lambda i: 0.0009 if (i // 4) % 2 else -0.0003)[1])
+
+    def test_a_spike_counts_only_at_the_daily_median(self):
+        _, s, _ = self.carry(rate=lambda i: 0.003 if i > 50 else 0.0002)
+        self.assertAlmostEqual(s["rate"], 2.0, places=4)
+
+    def test_position_limit_flip_and_hold(self):
+        d, s, b = self.carry()
+        self.assertTrue(d.open(self.t + 2, s, b[A], b[B], ROWS))
+        p = d.s["pos"][0]
+        self.assertIsNone(d.exit_reason(self.t + 30 * 3600, p, b[A], b[B]))  # not a 24 h trade
+        self.assertEqual(d.exit_reason(self.t + 169 * 3600, p, b[A], b[B]), "MAX_HOLD")
+        b[B]["funding"] = -0.0001
+        d.accrue(self.t + 60, p, b[A], b[B])
+        self.assertIsNone(d.exit_reason(self.t + 3600, p, b[A], b[B]))
+        self.assertEqual(d.exit_reason(self.t + 3 * 3600, p, b[A], b[B]), "FUNDING_FLIP")
+        b[B]["funding"] = 0.0002
+        d.accrue(self.t + 120, p, b[A], b[B])
+        self.assertIsNone(d.exit_reason(self.t + 3 * 3600, p, b[A], b[B]))
+        d.s["pos"].append(dict(p, asset="Y", long="QFEX", short="TxFlow"))
+        self.assertEqual(d.blocked(dict(s, asset="Z", long="RISEx", short="Extended")), "POSITION_LIMIT")
+
+    def test_payment_follows_the_exchange_interval(self):
+        d, p = self.opened()
+        p.update(rate_a=0.0, rate_b=0.0001, every_b=8.0, last=utc(2026, 12, 21, 15, 30))
+        d.accrue(utc(2026, 12, 21, 15, 59), p)
+        for h in range(16, 24):
+            d.accrue(utc(2026, 12, 21, h, 0), p)
+        self.assertAlmostEqual(p["funding_b"], 0.0008 * p["qty"] * p["pb"])  # one payment, at 16:00
+        self.assertEqual(p["flags"], [])
+
+
+class MatchTests(Base):
+    def test_variational_quote_meets_the_nearest_earlier_book_once(self):
+        d = cg.Desk(CFG)
+        V, X = "Variational", "Extended"
+        d.scan(T0, "X", {V: q(T0 - 300), X: q(T0, 100)}, {V: row(0), X: row(3.5)}, True)
+        self.assertEqual(d.why[("X", V, X)], "UNSYNCED")
+        late = {V: q(T0 - 5, 100), X: q(T0 + 55, 105)}
+        d.scan(T0 + 55, "X", late, {V: row(0), X: row(3.5)}, True)
+        self.assertAlmostEqual(d.hist[("X", V, X)][0][1], 0)  # compared with 100, not 105
+        d.scan(T0 + 58, "X", late, {V: row(0), X: row(3.5)}, True)
+        self.assertEqual(len(d.hist[("X", V, X)]), 1)
+
+
 class PositionTests(Base):
     def test_gap_gone_on_the_second_book_cancels(self):
         d = self.desk()
@@ -128,7 +199,7 @@ class PositionTests(Base):
         c = d.s["closed"][0]
         self.assertAlmostEqual(c["net"], 300 * 45 / 1e4, delta=0.03)  # 60 - 9 fee - 4 spread - 2 slip
         self.assertAlmostEqual(c["fees"], 300 * 9 / 1e4, delta=0.01)
-        self.assertAlmostEqual(d.total(), 1000 + c["net"])
+        self.assertAlmostEqual(d.total(), 1400 + c["net"])
         self.assertEqual(d.s["pos"], [])
 
     def test_both_legs_have_the_same_quantity_on_the_coarser_step(self):
@@ -146,12 +217,14 @@ class PositionTests(Base):
     def test_funding_is_booked_each_hour_with_the_right_sign(self):
         d, p = self.opened()
         p.update(rate_a=0.0001, rate_b=0.0003)
-        d.accrue(self.t + 120, p)  # same hour
+        d.accrue(self.t + 120, p, dict(q(0), funding=0.0001), dict(q(0), funding=0.0003))  # same hour
         self.assertEqual(p["funding_a"], 0)
         d.accrue(T0 + 3600, p)
         self.assertAlmostEqual(p["funding_a"], -0.0001 * p["qty"] * p["pa"])
         self.assertAlmostEqual(p["funding_b"], 0.0003 * p["qty"] * p["pb"])
         self.assertEqual(p["flags"], [])
+        p["every_b"] = 8.0  # the short exchange pays every 8 hours: nothing is due yet
+        d.accrue(T0 + 3660, p)
         d.accrue(T0 + 4 * 3600, p)
         self.assertEqual(p["flags"], ["FUNDING_GAP"])
 
@@ -164,10 +237,9 @@ class PositionTests(Base):
         self.assertEqual(d.exit_reason(self.t + 60, p, w[A], w[B]), "STOP")
         up = {A: q(self.t, 150.0), B: q(self.t, 150.0 * 1.006)}
         self.assertEqual(d.exit_reason(self.t + 60, p, up[A], up[B]), "LIQUIDATED")
-        d.s["cash"] = {v: 200.0 for v in cg.VENUES}
         p["funding_a"] = -300 * 46 / 1e4
         ok = self.pair(20)
-        self.assertEqual(d.exit_reason(self.t + 60, p, ok[A], ok[B]), "FUNDING")
+        self.assertEqual(d.exit_reason(self.t + 60, p, ok[A], ok[B]), "FUNDING_COST")
 
     def test_liquidation_loses_the_whole_margin_of_that_leg(self):
         d, p = self.opened()
@@ -178,7 +250,7 @@ class PositionTests(Base):
 
     def test_limits(self):
         d, p = self.opened()
-        s = dict(asset="Y", long=A, short="QFEX")
+        s = dict(asset="Y", why="GAP", long=A, short="QFEX")
         self.assertEqual(d.blocked(s), "NO_MARGIN")  # Lighter's 200 $ already carries 150 $
         s["long"] = "RISEx"
         self.assertIsNone(d.blocked(s))
@@ -199,6 +271,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(cg.ticker("kPEPE"), ("PEPE", 1000))
         self.assertEqual(cg.ticker("1000PEPE/USDC"), ("PEPE", 1000))
         self.assertEqual(cg.ticker("KAS"), ("KAS", 1))
+        self.assertEqual(cg.ticker("1000000MOG"), ("MOG", 1000000))
 
     def test_vwap_needs_enough_depth(self):
         self.assertAlmostEqual(cg.vwap([(100, 1), (110, 10)], 210), 210 / 2)
@@ -244,6 +317,27 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(list(got), ["ETH"])
         self.assertAlmostEqual(got["ETH"]["funding"], 0.0001)
 
+    def test_variational_and_extended_listings(self):
+        def m(t, **kw):
+            return dict(dict(ticker=t, mark_price="10", volume_24h="5", quotes=dict(
+                updated_at="2026-12-21T15:00:55.123456789Z", size_1k=dict(bid="9.99", ask="10.01")),
+                funding=dict(interval_seconds=28800, next=dict(interval_rate="0.0008"))), **kw)
+        x = cg.list_variational(lambda u: dict(listings=[m("1000PEPE-PERP"), m("CL-PERP"), m("XAU-SWAP"), m("BAD-PERP", mark_price=None)]))
+        self.assertEqual(list(x), ["PEPE"])  # no oil: the contract month is not published
+        self.assertAlmostEqual(x["PEPE"]["funding"], 0.0001)
+        b = cg.book("Variational", x["PEPE"], 200, clock=lambda: T0)
+        self.assertAlmostEqual(b["mid"], 0.01)
+        self.assertEqual((b["at"], b["every"]), (T0 - 5, 8.0))
+        with self.assertRaises(cg.BadData):
+            cg.book("Variational", x["PEPE"], 200, clock=lambda: T0 + 200)
+
+        def e(name, cat="Crypto", rfq=False):
+            return dict(name=name + "-USD", assetName=name, status="ACTIVE", type="PERPETUAL", category=cat, isRfq=rfq,
+                        marketStats=dict(indexPrice="10", fundingRate="0.0001", dailyVolume="7"),
+                        tradingConfig=dict(minOrderSizeChange="0.1", minOrderSize="1", maxLeverage="10"))
+        x = cg.list_extended(lambda u: dict(data=[e("BTC"), e("NVDA_24_5", "RWA"), e("XBR", "RWA"), e("ADA", rfq=True)]))
+        self.assertEqual({a: r["fee"] for a, r in x.items()}, {"BTC": 3.5, "NVDA": 1.5, "BZ": 1.5})
+
     def test_qfex_calendar(self):
         h = dict(tz="America/New_York", monday=[dict(session="pre_market", open="04:00:00", close="09:30:00"),
                                                 dict(session="open", open="09:30:00", close="16:00:00")],
@@ -258,6 +352,16 @@ class ReadTests(unittest.TestCase):
         a = {"BTC": row(0), "QNT": {**row(0), "index": 62.0}, "SOLO": row(0)}
         b = {"BTC": row(0), "QNT": {**row(0), "index": 117.0}}
         self.assertEqual(cg.choose({"QFEX": a, "Lighter": b}, 10), ["BTC"])
+        b["QNT"], c = {**row(0), "index": 62.1}, {"QNT": {**row(0), "index": 117.0}}
+        self.assertIn("QNT", cg.choose({"QFEX": a, "Lighter": b, "Extended": c}, 10))  # one odd product hides nothing
+
+    def test_choice_adds_wide_funding_and_respects_the_lighter_limit(self):
+        def x(vol, rate):
+            return {**row(0), "volume": vol, "funding": rate}
+        a = {"BIG": x(9e9, 0), "MID": x(9e8, 0), "XMR": x(1e6, -0.001), "TINY": x(1e3, 0.01)}
+        b = {"BIG": x(9e9, 0), "MID": x(9e8, 0), "XMR": x(1e6, 0.0), "TINY": x(1e3, 0)}
+        self.assertEqual(cg.choose({"QFEX": a, "Extended": b}, 2, 1, 1e5), ["BIG", "XMR"])
+        self.assertEqual(cg.choose({"QFEX": a, "Lighter": b}, 4, 0, 1e5, 1), ["BIG"])
 
 
 class RoundTests(unittest.TestCase):
@@ -306,9 +410,46 @@ class RoundTests(unittest.TestCase):
             text = cg.report(s)
             self.assertIn("QFEX (URLError)", text)
             self.assertIn("CONVERGED", text)
-            with self.assertRaises(SystemExit):
-                s.desk(dict(CFG, leg_usd=100.0))
+            total = d2.total()
+            d3 = s.desk(dict(CFG, leg_usd=100.0))  # changed settings: new money, old result kept
+            self.assertEqual((d3.total(), d3.s["closed"]), (1400, []))
+            self.assertGreater(len(d3.hist[("X", A, B)]), 20)
+            old = json.loads(s.db.execute("select v from kv where k like 'period:%'").fetchone()[0])
+            self.assertAlmostEqual(sum(old["state"]["cash"].values()), total)
             s.db.close()
+
+    def test_variational_waits_for_a_quote_made_after_the_signal(self):
+        V, X = "Variational", "Extended"
+
+        class Slow(self.Reader):
+            def lists(self):
+                return {V: {"X": {**row(0.0), "step": 1e-9}}, X: {"X": row(3.5)}, "RISEx": {}, "TxFlow": {}}, {}
+
+            def books(self, want, lists, usd):
+                self.i += 1
+                m = 100 + self.i / 1000
+                x = {V: {**q(self.t - 8, m), "index": 100.4}, X: q(self.t, m * (1 + (self.gap + (-1) ** self.i * 0.5) / 1e4))}
+                return {"X": {v: x[v] for v, _ in want}}, {}
+        s, r = cg.Store(":memory:"), Slow()
+        d = s.desk(CFG)
+        for _ in range(30):
+            cg.step(s, d, r)
+            r.t += 60
+        r.gap = 60
+        cg.step(s, d, r)
+        self.assertEqual((len(d.s["pos"]), len(d.s["pending"])), (0, 1))
+        r.t += 60
+        _, ev = cg.step(s, d, r)
+        self.assertEqual([e["kind"] for e in ev if e["kind"] == "OPEN"], ["OPEN"])
+        self.assertEqual(d.s["pending"], [])
+        r.t += 60
+        r.gap = 0
+        cg.step(s, d, r)
+        self.assertEqual(d.s["pos"][0]["exit"][0], "CONVERGED")
+        r.t += 60
+        cg.step(s, d, r)
+        self.assertEqual(d.s["closed"][0]["reason"], "CONVERGED")
+        s.db.close()
 
     def test_no_trading_vocabulary(self):
         with open(cg.__file__, encoding="utf8") as f:
