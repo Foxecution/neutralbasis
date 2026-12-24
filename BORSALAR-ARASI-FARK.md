@@ -18,20 +18,20 @@ bash sunucu-kur.sh
 Sonuç: `fark`. Canlı akış: `fark izle`. Güncelleme: `bash sunucu-kur.sh` yeniden. Sunucu yeniden başlarsa program kendiliğinden açılır. Dışarıya port açmaz.
 
 ## İki işlem türü, tek sanal cüzdan
-**Fiyat farkı (GAP):** fark, o borsa çiftinin kendi kaydındaki normal seviyeden olağan oynamanın 3 katı kadar çıkarsa. Fonlama yalnızca giderse hesaba girer (24 saatlik). Çıkış: fark normale dönünce kârda, 40 baz puan zararda, 24 saatte ya da ödenen fonlama beklenen kârı aşınca.
+**Fiyat farkı (GAP):** fark, o borsa çiftinin kendi kaydındaki normal seviyeden olağan oynamanın 3 katı kadar çıkarsa. Fonlama yalnızca giderse hesaba girer (24 saatlik). Çıkış: fark normale dönünce kârda, 40 baz puan zararda, tasfiyeye yaklaşınca, 24 saatte ya da ödenen fonlama beklenen kârı aşınca.
 
 **Fonlama (FUNDING):** satılan borsa, alınan borsadan fazla ödüyorsa. Şartlar:
 - son 24 saatte en az 12 saatlik kayıt ve saatlerin en az %80'inde aynı yön,
 - hesapta bugünkü oranla 24 saatlik ortancanın **düşük olanı**, 72 saat için,
 - bütün masraf **en geç 36 saatte** çıkmalı,
 - giriş anındaki fiyat farkı da kâra/zarara eklenir.
-Çıkış: fonlama yönü 2 saat ters kalınca, 80 baz puan zararda ya da 7 günde.
+Çıkış: fonlama yönü 2 saat ters kalınca, 80 baz puan zararda, tasfiyeye yaklaşınca ya da 7 günde.
 
 Dört komisyon, iki makas ve kayma düşüldükten sonra fiyat farkında en az **5**, fonlamada en az **10 baz puan** kalmalı.
 
 ## Fiyat nasıl okunuyor
 - **Extended, Lighter, RISEx, QFEX:** canlı akış (en iyi alış/satış). Akış koparsa o borsanın bütün fiyatları silinir; eski fiyatla işlem yapılmaz.
-- **Sahte işlemden önce** iki borsanın tam defteri yeniden okunur, 1.000 $'lık miktarın gerçek maliyeti hesaplanır ve bütün şartlar bir daha sınanır. Kaybolan farklar raporda ayrıca sayılır.
+- **Sahte işlemden önce** iki borsanın tam defteri yeniden okunur, her miktarın gerçek maliyeti hesaplanır ve bütün şartlar bir daha sınanır. Kaybolan farklar raporda ayrıca sayılır.
 - **Extended'ın tam defteri bayat:** herkese açık defter dakikada bir yenileniyor (2026-12-24 ölçümü: 57 saniyeye kadar eski, 5-17 baz puan sapma). Fiyat yalnızca canlı akıştan alınır; defterden yalnızca miktarın maliyeti hesaplanır. RFQ pazarlarının defteri göstergedir, alınmaz.
 - **Variational:** fiyatlarını dakikada bir toplu yayımlıyor, her biri 4-63 saniye eski. Diğer borsanın **o andaki** fiyatıyla karşılaştırılır; sahte dolum bir sonraki kotasyonu bekler. Petrol, gaz ve bakır alınmaz: vade ayı yayımlanmıyor.
 
@@ -48,7 +48,13 @@ Dört komisyon, iki makas ve kayma düşüldükten sonra fiyat farkında en az *
 - **Hisse, endeks, emtia:** yeni işlem yalnızca QFEX takvimine göre seans açıkken; QFEX'te olmayan ABD hisselerinde AAPL'nin saatleri geçerli. Kore/Çin hisseleri, döviz ve henüz sınıfı belirsiz ürünler yalnızca izlenir.
 
 ## Para
-Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına 200 $ teminat, 5x: **1.000 $'lık pozisyon**. Bir borsanın 250 $'ı tek bacağa yettiği için en çok 2 açık pozisyon (en çok 1'i fonlama). Bir bacak yaklaşık %15 ters giderse tasfiye sayılır ve o teminat silinir. 5x'e izin vermeyen pazarlarda işlem açılmaz. Borsalar arası aktarım yapılmaz. Toplam zarar %5 olunca yeni giriş durur. Ayarlar değişirse yeni dönem başlar; eski sonuç dosyada saklanır.
+Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına **200 $ teminat**; bir borsanın 250 $'ı tek bacağa yettiği için en çok 2 açık pozisyon (en çok 1'i fonlama). Borsalar arası aktarım yapılmaz. Toplam zarar %5 olunca yeni giriş durur. Ayarlar değişirse yeni dönem başlar; eski sonuç dosyada saklanır.
+
+**Kaldıraç coine göre:** en çok 5x; iki borsadan biri daha azına izin veriyorsa o kullanılır (3x → 600 $'lık bacak). Variational sınırını yayımlamadığı için orada diğer borsanın sınırı geçerlidir.
+
+**Miktar deftere göre:** 1.000, 800, 600, 400 ve 200 $ ayrı ayrı hesaplanır, masraflardan sonra **dolar olarak en çok kazandıran** seçilir. Bir işlem en az 0,20 $ beklenen kâr ister.
+
+**Tasfiye:** Lighter'da sürdürme teminatı, pazarın başlangıç teminatının %60'ı (2026-12-24 yanıtından); diğer borsalarda da aynı oran **varsayılır**, en az %5. En yüksek kaldıracı 5x olan bir coinde bu, yaklaşık %8 ters harekette tasfiye demektir. Bir bacak bu payın %75'ini kaybedince iki bacak birden kapatılır (`LIQ_NEAR`). Yine de tasfiye olursa teminatın tamamı silinir.
 
 ## Taker ücretleri (en düşük kademe, 2026-12-24)
 | Borsa | Ücret | Kaynak |

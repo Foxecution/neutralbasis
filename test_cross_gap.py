@@ -261,6 +261,48 @@ class PositionTests(Base):
         d.s["halted"] = True
         self.assertEqual(d.blocked(s), "HALTED")
 
+    def test_leverage_follows_the_stricter_market(self):
+        d = cg.Desk()  # real settings: 200 $ margin, 5x
+        for lev, want in ((None, 1000), (50.0, 1000), (5.0, 1000), (3.0003, 600), (2.0, 400), (1.0, 200), (0.5, None)):
+            got = d.sizes({**ROWS[A], "lev": lev}, {**ROWS[B], "lev": 50.0})
+            self.assertEqual(got[0] if got else None, want)
+
+    def test_a_3x_coin_is_traded_with_600(self):
+        d = self.desk(leg_usd=1000.0, leverage=5.0, balance=1250.0)
+        rows = {A: {**ROWS[A], "lev": 3.0003}, B: ROWS[B]}
+        s = d.scan(self.t, "X", self.pair(60), rows, True)
+        b = self.pair(60)
+        u = d.pick(s, lambda usd: (b[A], b[B]), rows)
+        self.assertEqual(u, 600)
+        self.assertTrue(d.open(self.t + 2, s, b[A], b[B], rows, usd=u))
+        p = d.s["pos"][0]
+        self.assertAlmostEqual(p["qty"] * p["pa"], 600, delta=0.2)
+        self.assertEqual(p["margin"], 200)
+        self.assertAlmostEqual(p["maint"], 0.2, delta=0.001)
+        self.assertFalse(self.desk().open(self.t + 2, s, b[A], b[B], {**rows, A: {**ROWS[A], "lev": 0.5}}))
+
+    def test_size_with_the_most_profit_is_picked(self):
+        d = self.desk(leg_usd=1000.0, leverage=5.0, balance=1250.0)
+        s = d.scan(self.t, "X", self.pair(60), ROWS, True)
+
+        def legs(cost):
+            return lambda u: cost.get(u) and tuple(q(self.t, x["mid"], half=cost[u]) for x in self.pair(60).values())
+        # net bps is about 49 - 4 x half spread
+        self.assertEqual(d.pick(s, legs({1000: 1, 800: 1, 600: 1, 400: 1, 200: 1}), ROWS), 1000)
+        self.assertEqual(d.pick(s, legs({1000: 9, 800: 7, 600: 2, 400: 1, 200: 1}), ROWS), 600)
+        self.assertEqual(d.pick(s, legs({400: 1, 200: 1}), ROWS), 400)  # book too thin for more
+        self.assertEqual(d.pick(s, legs({1000: 30, 200: 30}), ROWS), 200)  # nothing pays: reported at the smallest
+        self.assertIsNone(d.pick(s, legs({}), ROWS))
+        d.cfg["min_profit_usd"] = 5.0
+        self.assertFalse(d.good(s, s["edge"], 1000))
+
+    def test_leaves_before_the_exchange_closes_a_leg(self):
+        d, p = self.opened()  # 300 $ leg, 150 $ margin, 5% maintenance: a leg can lose 135 $
+        x = {A: q(self.t, 136.0), B: q(self.t, 136.0 * 1.006)}
+        self.assertEqual(d.exit_reason(self.t + 60, p, x[A], x[B]), "LIQ_NEAR")
+        x = {A: q(self.t, 125.0), B: q(self.t, 125.0 * 1.006)}
+        self.assertIsNone(d.exit_reason(self.t + 60, p, x[A], x[B]))
+
     def test_loss_limit_halts(self):
         d, p = self.opened(halt_loss=0.001)
         w = self.pair(130)
@@ -288,6 +330,11 @@ class ReadTests(unittest.TestCase):
                     dict(good, asks=[dict(price="10.1", remaining_base_amount="1")])):
             with self.assertRaises(cg.BadData):
                 cg.book("Lighter", r, 300, lambda u, bad=bad: bad)
+        thin = cg.book("Lighter", r, [900, 600, 300], lambda u: good)  # 990 $ on the bid
+        self.assertEqual(sorted(thin["steps"]), [300, 600, 900])
+        thin = cg.book("Lighter", r, [2000, 300], lambda u: good)
+        self.assertEqual(list(thin["steps"]), [300])
+        self.assertIsNone(cg.sized(thin, 2000))
         old = dict(bids=[["9", "100"]], asks=[["10", "100"]], timestamp=(T0 - 60) * 1000)
         with self.assertRaises(cg.BadData):
             cg.book("QFEX", r, 300, lambda u: old, lambda: T0)

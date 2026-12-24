@@ -75,7 +75,8 @@ ALIAS = {
 # cannot be confirmed as the same instrument there.
 CURVE = {"CL", "BZ", "NATGAS", "COPPER"}
 CONFIG = dict(
-    balance=1250.0, leg_usd=1000.0, leverage=5.0, maintenance=0.05, slip_bps=0.5,
+    balance=1250.0, leg_usd=1000.0, leverage=5.0, maintenance=0.05, slip_bps=0.5,  # leg_usd / leverage = margin per leg
+    sizes=[1.0, 0.8, 0.6, 0.4, 0.2], min_profit_usd=0.2, liq_near=0.75,
     min_net_bps=5.0, fund_min_net_bps=10.0, sigmas=3.0, max_dev_bps=500.0, max_index_bps=25.0, max_mark_bps=200.0,
     window_h=72, min_span_h=6, min_obs=100, sample_s=180, base_every_s=300,
     converged_bps=2.0, stop_bps=40.0, max_hold_h=24, halt_loss=0.05,
@@ -293,12 +294,14 @@ def session_open(hours, ts):
     return any(s["session"] == "open" and s["open"] <= now <= s["close"] for s in hours.get(day) or [])
 
 
-def book(venue, r, usd, get=call, clock=time.time):
-    """Fresh executable prices for one market, per unit of the asset."""
+def book(venue, r, sizes, get=call, clock=time.time):
+    """Fresh executable prices for one market, per unit of the asset; `steps` has them for every size
+    in USD that the visible book can take."""
+    sizes = sizes if isinstance(sizes, (list, tuple)) else [sizes]
     m = r["market"]
     if venue == "Variational":
         at, x = r["quote"]
-        side = x["size_1k" if usd <= 1000 else "size_100k"]
+        side = x["size_1k" if max(sizes) <= 1000 else "size_100k"]
         bid, ask = num(side["bid"]), num(side["ask"])
         if not bid or not ask or bid >= ask:
             raise BadData("empty or crossed quote")
@@ -326,12 +329,21 @@ def book(venue, r, usd, get=call, clock=time.time):
     asks = sorted((p, q) for p, q in asks if p and q and p > 0 and q > 0)
     if not bids or not asks or bids[0][0] >= asks[0][0]:
         raise BadData("empty or crossed book")
-    sell, buy = vwap(bids, usd), vwap(asks, usd)
-    if not sell or not buy:
-        raise BadData("thin book")
     k = r["k"]
-    return dict(at=got, sell=sell / k, buy=buy / k, mid=(bids[0][0] + asks[0][0]) / 2 / k,
-                index=r["index"], funding=r["funding"], every=r["every"])
+    steps = {u: (vwap(bids, u), vwap(asks, u)) for u in sizes}
+    steps = {u: (x[0] / k, x[1] / k) for u, x in steps.items() if x[0] and x[1]}
+    if not steps:
+        raise BadData("thin book")
+    return sized(dict(at=got, mid=(bids[0][0] + asks[0][0]) / 2 / k, index=r["index"], funding=r["funding"],
+                      every=r["every"], steps=steps), max(steps))
+
+
+def sized(q, usd):
+    """The quote for a leg of `usd`, or None when the book is too thin for it."""
+    if "steps" not in q:
+        return q  # Variational: one published quote for everything up to 1,000 USD
+    x = q["steps"].get(usd)
+    return x and dict(q, sell=x[0], buy=x[1])
 
 
 def best(r, top, at):
@@ -532,7 +544,7 @@ class Desk:
             self.radar["%s|%s|%s" % (asset, a, b)] = [a, b, hourly, cost] if hourly >= 0 else [b, a, -hourly, cost]
 
     def blocked(self, sig):
-        margin = self.cfg["leg_usd"] / self.cfg["leverage"]
+        margin = self.margin()
         used = {v: 0.0 for v in VENUES}
         for p in self.s["pos"]:
             used[p["long"]] += p["margin"]
@@ -548,34 +560,56 @@ class Desk:
             return "NO_MARGIN"
         return None
 
+    def margin(self):
+        return self.cfg["leg_usd"] / self.cfg["leverage"]
+
+    def sizes(self, ra, rb):
+        """Leg sizes in USD, largest first, that the lower leverage limit of the two markets allows."""
+        c = self.cfg
+        cap = self.margin() * min([c["leverage"]] + [r["lev"] for r in (ra, rb) if r["lev"]])
+        return [u for u in (round(c["leg_usd"] * x, 2) for x in c["sizes"]) if u <= cap * 1.001]
+
+    def good(self, sig, e, usd):
+        return bool(e) and e["net"] >= self.need(sig["why"]) and e["net"] * usd / 1e4 >= self.cfg["min_profit_usd"] \
+            and e.get("repay_h", 0) <= self.cfg["fund_repay_h"] and (sig["why"] != "FUNDING" or e["funding_hourly"] > 0)
+
+    def pick(self, sig, legs, rows):
+        """The size with the largest expected profit in USD; the smallest readable one if none is good enough."""
+        ra, rb = rows[sig["long"]], rows[sig["short"]]
+        found = []
+        for u in self.sizes(ra, rb):
+            q = legs(u)
+            e = q and self.edge(*q, ra["fee"], rb["fee"], sig["base"], sig["rate"])
+            if e:
+                found.append((self.good(sig, e, u), e["net"] * u if self.good(sig, e, u) else -u, u))
+        return max(found)[2] if found else None
+
     def gone(self, sig, qa, qb, bad, e):
         """Why a signal failed on the full books."""
         if bad or not e:
             return bad or "NO_FUNDING"
         lost = sig["edge"]["net"] - e["net"]
         if e["net"] >= self.need(sig["why"]) or lost <= 0:
-            return "FUNDING"
+            return "FUNDING" if sig["why"] == "FUNDING" else "SMALL_PROFIT"
         left = (qb["mid"] / qa["mid"] - 1) * 1e4 - sig["base"]
         return "GAP_CLOSED" if sig["dev"] - left >= lost / 2 else "SIZE_COST"
 
-    def open(self, ts, sig, qa, qb, rows, sent=None, unwind=None):
+    def open(self, ts, sig, qa, qb, rows, sent=None, unwind=None, usd=None):
         """Decide on a SECOND, later pair of books; the whole test is repeated on them. Then the simulated
         fills come late: `sent()` gives (time, book a, book b) after the delay, None for a leg that cannot
         be read. A leg fills only within `limit_bps` of the decided price. If one leg fills alone it is closed
         again at `unwind(exchange)` and the loss is booked."""
         c, k = self.cfg, self.cfg["slip_bps"] / 1e4
-        ra, rb = rows[sig["long"]], rows[sig["short"]]
+        ra, rb, usd = rows[sig["long"]], rows[sig["short"]], usd or c["leg_usd"]
         bad = self.usable(qa, qb, "Variational" in (sig["long"], sig["short"]))
         e = None if bad else self.edge(qa, qb, ra["fee"], rb["fee"], sig["base"], sig["rate"])
-        if not e or e["net"] < self.need(sig["why"]) or e.get("repay_h", 0) > c["fund_repay_h"] \
-                or sig["why"] == "FUNDING" and e["funding_hourly"] <= 0:
+        if not self.good(sig, e, usd):
             self.event(ts, "ENTRY_GONE", asset=sig["asset"], long=sig["long"], short=sig["short"],
-                       cause=self.gone(sig, qa, qb, bad, e), seen=sig["edge"]["net"], net=e and e["net"])
+                       cause=self.gone(sig, qa, qb, bad, e), seen=sig["edge"]["net"], net=e and e["net"], usd=usd)
             return False
         pa, pb, step = qa["buy"] * (1 + k), qb["sell"] * (1 - k), max(ra["step"], rb["step"])
-        qty = int(c["leg_usd"] / pa / step + 1e-9) * step
-        if qty <= 0 or qty < max(ra["minimum"], rb["minimum"]) or qty * pa < 0.8 * c["leg_usd"] \
-                or any(r["lev"] and r["lev"] < c["leverage"] for r in (ra, rb)):
+        qty = int(usd / pa / step + 1e-9) * step
+        if qty <= 0 or qty < max(ra["minimum"], rb["minimum"]) or qty * pa < 0.8 * usd or usd not in self.sizes(ra, rb):
             self.event(ts, "SIZE_IMPOSSIBLE", asset=sig["asset"], long=sig["long"], short=sig["short"])
             return False
         shift, lag = 0.0, 0.0
@@ -589,22 +623,23 @@ class Desk:
                 self.event(then, "MISSED", asset=sig["asset"], long=sig["long"], short=sig["short"], lag=lag)
                 return False
             if not (ok_a and ok_b):
-                self.one_leg(then, sig, qty, na if ok_a else nb, ok_a, (ra if ok_a else rb)["fee"], e, unwind)
+                self.one_leg(then, sig, qty, na if ok_a else nb, ok_a, (ra if ok_a else rb)["fee"], e, unwind, usd)
                 return False
             shift = ((na["buy"] / qa["buy"] - 1) - (nb["sell"] / qb["sell"] - 1)) * 1e4
             ts, qa, qb = then, na, nb
             pa, pb = qa["buy"] * (1 + k), qb["sell"] * (1 - k)
         fee = qty * (pa * ra["fee"] + pb * rb["fee"]) / 1e4
         p = dict(asset=sig["asset"], why=sig["why"], long=sig["long"], short=sig["short"], opened=ts, last=ts, qty=qty, pa=pa, pb=pb,
-                 fee_a=ra["fee"], fee_b=rb["fee"], fees=fee, base=sig["base"], margin=c["leg_usd"] / c["leverage"],
+                 fee_a=ra["fee"], fee_b=rb["fee"], fees=fee, base=sig["base"], margin=self.margin(), usd=usd,
+                 maint=max([c["maintenance"]] + [0.6 / r["lev"] for r in (ra, rb) if r["lev"]]),
                  funding_a=0.0, funding_b=0.0, rate_a=qa["funding"], rate_b=qb["funding"],
                  every_a=qa["every"], every_b=qb["every"], weak=None, exit=None, edge=e, flags=[])
         self.s["pos"].append(p)
         self.event(ts, "OPEN", why=p["why"], asset=p["asset"], long=p["long"], short=p["short"], qty=qty, buy=pa, sell=pb, edge=e,
-                   lag=lag, shift=shift)
+                   lag=lag, shift=shift, usd=usd, leverage=usd / self.margin())
         return True
 
-    def one_leg(self, ts, sig, qty, q, bought, fee, e, unwind):
+    def one_leg(self, ts, sig, qty, q, bought, fee, e, unwind, usd):
         """Only one side filled: that leg is closed again at the next price, for whatever it costs."""
         v, k = sig["long"] if bought else sig["short"], self.cfg["slip_bps"] / 1e4
         out = unwind(v)
@@ -617,7 +652,7 @@ class Desk:
                    net=net, old_price=out is None)
         self.settle(ts, dict(asset=sig["asset"], why=sig["why"], long=sig["long"], short=sig["short"], opened=ts, closed=ts,
                              net=net, fees=fees, cost=fees + (q["buy"] - q["sell"]) * qty + 2 * k * qty * first,
-                             funding=0.0, expected=e["net"], reason="ONE_LEG", flags=[]), {v: net})
+                             funding=0.0, expected=e["net"], reason="ONE_LEG", flags=[], usd=usd), {v: net})
 
     def accrue(self, ts, p, qa=None, qb=None):
         """Funding at each exchange's own interval, from the last estimate seen before it."""
@@ -650,8 +685,11 @@ class Desk:
     def exit_reason(self, ts, p, qa, qb):
         c, legs = self.cfg, self.value(p, qa, qb)
         notional = p["qty"] * p["pa"]
-        if any(x <= -(p["margin"] - c["maintenance"] * notional) for x in legs):
+        room = p["margin"] - p["maint"] * notional  # what one leg can lose before its exchange closes it
+        if any(x <= -room for x in legs):
             return "LIQUIDATED"
+        if any(x <= -c["liq_near"] * room for x in legs):
+            return "LIQ_NEAR"  # both legs are closed while that is still our choice
         net, carry = sum(legs), p["why"] == "FUNDING"
         if net <= -c["fund_stop_bps" if carry else "stop_bps"] / 1e4 * notional:
             return "STOP"
@@ -670,7 +708,7 @@ class Desk:
     def close(self, ts, p, qa, qb, reason):
         a, b = self.value(p, qa, qb)
         if reason == "LIQUIDATED":  # the dead leg loses its whole margin
-            limit = p["margin"] - self.cfg["maintenance"] * p["qty"] * p["pa"]
+            limit = p["margin"] - p["maint"] * p["qty"] * p["pa"]
             a, b = (min(a, -p["margin"]) if a <= -limit else a), (min(b, -p["margin"]) if b <= -limit else b)
         fees = p["qty"] * (p["fee_a"] * (p["pa"] + qa["sell"]) + p["fee_b"] * (p["pb"] + qb["buy"])) / 1e4
         spread = ((qa["buy"] - qa["sell"]) + (qb["buy"] - qb["sell"])) * p["qty"]
@@ -679,7 +717,7 @@ class Desk:
         self.event(ts, "CLOSE", why=p["why"], asset=p["asset"], net=a + b, reason=reason)
         self.settle(ts, dict(asset=p["asset"], why=p["why"], long=p["long"], short=p["short"], opened=p["opened"], closed=ts,
                              net=a + b, fees=fees, cost=fees + spread + slip, funding=p["funding_a"] + p["funding_b"],
-                             expected=p["edge"]["net"], reason=reason, flags=sorted(set(p["flags"]))),
+                             expected=p["edge"]["net"], reason=reason, flags=sorted(set(p["flags"])), usd=p["usd"]),
                     {p["long"]: a, p["short"]: b})
 
     def settle(self, ts, trade, cash):
@@ -839,7 +877,9 @@ class Live:
         """Full books read now, at the same time; None unless every one is good (`partial`: the good ones).
         Extended rebuilds its public full book only once a minute (measured 2026-12-24: up to 57 s old,
         5-17 bps off), so there the PRICE is the pushed one and the book only gives the cost of the size."""
-        jobs = {v: self.pool[v].submit(book, v, lists[v][asset], self.cfg["leg_usd"], self.get, self.clock)
+        c = self.cfg
+        sizes = [round(c["leg_usd"] * x, 2) for x in c["sizes"]]
+        jobs = {v: self.pool[v].submit(book, v, lists[v][asset], sizes, self.get, self.clock)
                 for v in venues if asset in lists.get(v, {})}
         out = {}
         for v in venues:
@@ -847,7 +887,9 @@ class Live:
                 x = jobs[v].result()
                 if v == "Extended":
                     s, now, r = self.streams[v], self.clock(), lists[v][asset]
-                    x = widen(best(r, s.top[r["market"]], now) if now - s.alive < 25 else None, x)
+                    top = best(r, s.top[r["market"]], now) if now - s.alive < 25 else None
+                    wide = {u: widen(top, sized(x, u)) for u in x["steps"]}
+                    x = dict(wide[max(wide)], steps={u: (w["sell"], w["buy"]) for u, w in wide.items()})
                 out[v] = x
             except Exception:  # a book that cannot be read, is too thin or has no live price is not used
                 pass
@@ -888,34 +930,40 @@ def step(store, desk, live):
         return "Variational" in (x["long"], x["short"])
 
     def fill(x, now):
-        """(prices of both legs, full books they came from), read after the signal."""
+        """(function: leg size in USD -> prices of both legs, or None if too thin; the full books), read after the signal."""
         legs = (x["long"], x["short"])
         full = live.depth(x["asset"], [v for v in legs if v != "Variational"], lists)
         if not full:
             return None
-        if not slow(x):
-            return (full[legs[0]], full[legs[1]]), full
-        return tuple(q if v == "Variational" else widen(q, full[v]) for v, q in zip(legs, now)), full
 
-    def arrive(x, legs, full):
+        def at(usd):
+            q = {v: sized(b, usd) for v, b in full.items()}
+            if not all(q.values()):
+                return None
+            if not slow(x):
+                return q[legs[0]], q[legs[1]]
+            return tuple(p if v == "Variational" else widen(p, q[v]) for v, p in zip(legs, now))
+        return at, full
+
+    def arrive(x, usd, legs, full):
         """(time, both legs) when the simulated fills come. Variational publishes about once a minute, so its
         accepted quote stays and only the other exchange's measured move is added."""
         live.wait(c["lag_s"])
-        new = live.depth(x["asset"], list(full), lists, partial=True)
+        new = {v: sized(b, usd) for v, b in live.depth(x["asset"], list(full), lists, partial=True).items()}
         return (clock(),) + tuple(
-            q if v == "Variational" else None if v not in new else moved(q, full[v], new[v]) if slow(x) else new[v]
+            q if v == "Variational" else None if not new.get(v) else moved(q, sized(full[v], usd), new[v]) if slow(x) else new[v]
             for v, q in zip((x["long"], x["short"]), legs))
 
-    def leave(p, f, reason):
+    def leave(p, legs, full, reason):
         """Exits come late too and take whatever price is there."""
         if reason != "LIQUIDATED":
-            at, qa, qb = arrive(p, *f)
+            at, qa, qb = arrive(p, p["usd"], legs, full)
             if not qa or not qb:
                 desk.event(at, "EXIT_RETRY", asset=p["asset"], reason=reason)
                 return
-            f = ((qa, qb), None)
+            legs = (qa, qb)
             reason = "LIQUIDATED" if desk.exit_reason(at, p, qa, qb) == "LIQUIDATED" else reason
-        desk.close(clock(), p, *f[0], reason)
+        desk.close(clock(), p, *legs, reason)
 
     def later(q, after):
         """Both prices were made after the decision."""
@@ -924,14 +972,17 @@ def step(store, desk, live):
     def enter(sig, now):
         f, key = fill(sig, now), (sig["asset"], sig["long"], sig["short"])
         desk.last_check = clock()
-        if not f:
+        rows = {v: r[sig["asset"]] for v, r in lists.items() if sig["asset"] in r}
+        usd = f and desk.pick(sig, f[0], rows)
+        if not usd:
             desk.event(clock(), "NO_BOOK", asset=key[0], long=key[1], short=key[2])
 
         def unwind(v):
             live.wait(c["lag_s"])
-            return live.depth(sig["asset"], [v], lists, partial=True).get(v)
-        rows = {v: r[sig["asset"]] for v, r in lists.items() if sig["asset"] in r}
-        if not f or not desk.open(clock(), sig, *f[0], rows, lambda: arrive(sig, *f), unwind):
+            x = live.depth(sig["asset"], [v], lists, partial=True).get(v)
+            return x and sized(x, usd)
+        legs = usd and f[0](usd)
+        if not usd or not desk.open(clock(), sig, *legs, rows, lambda: arrive(sig, usd, legs, f[1]), unwind, usd):
             desk.cool[key] = clock() + c["cool_s"]
 
     for p in list(s["pos"]):
@@ -940,9 +991,10 @@ def step(store, desk, live):
         if slow(p):
             if now and p["exit"] and later(now, p["exit"][1]):
                 f = fill(p, now)
-                reason = f and desk.exit_reason(ts, p, *f[0])
+                legs = f and f[0](p["usd"])
+                reason = legs and desk.exit_reason(ts, p, *legs)
                 if reason:
-                    leave(p, f, reason)
+                    leave(p, legs, f[1], reason)
                 elif f:
                     p["exit"] = None  # the next quote was not good enough to accept
             elif now and not p["exit"]:
@@ -953,9 +1005,10 @@ def step(store, desk, live):
             continue
         f = fill(p, now)  # a reason to leave, or no pushed price for this pair
         desk.cool[p["asset"]] = ts + c["check_s" if now else "blind_s"]
-        reason = f and desk.exit_reason(clock(), p, *f[0])
+        legs = f and f[0](p["usd"])
+        reason = legs and desk.exit_reason(clock(), p, *legs)
         if reason:
-            leave(p, f, reason)
+            leave(p, legs, f[1], reason)
     for sig in list(s["pending"]):
         now = pair(sig)
         ready = later(now, sig["at"])
@@ -1042,9 +1095,9 @@ def report(store):
         out.append("Acik [" + p["why"] + "]: %s | al %s / sat %s | %.1f saat | tahmini fonlama %+.2f $" % (
             p["asset"], p["long"], p["short"], (ts[-1] - p["opened"]) / HOUR, p["funding_a"] + p["funding_b"]))
     if done:
-        out += ["", "Son islemler (tur | net $ | komisyon | fonlama | neden):"]
-        out += ["  %-7s %-8s %s>%s  %+.2f | %.2f | %+.2f | %s" % (
-            t["why"], t["asset"], t["long"], t["short"], t["net"], t["fees"], t["funding"], t["reason"]) for t in done[-10:]]
+        out += ["", "Son islemler (tur | bacak | net $ | komisyon | fonlama | neden):"]
+        out += ["  %-7s %-8s %s>%s  %.0f $ | %+.2f | %.2f | %+.2f | %s" % (
+            t["why"], t["asset"], t["long"], t["short"], t["usd"], t["net"], t["fees"], t["funding"], t["reason"]) for t in done[-10:]]
     checks = [
         ("en az 30 gun", days >= 30, "%.1f gun" % days),
         ("en az 40 kapanmis islem", len(done) - len(alone) >= 40, str(len(done) - len(alone))),
