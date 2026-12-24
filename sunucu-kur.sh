@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 7 borsa fonlama + fiyat farki (PAPER) - Ubuntu/Debian sunucu kurulumu.
+# 5 borsa fonlama + fiyat farki (PAPER) - Ubuntu/Debian sunucu kurulumu.
 # Ilk kurulum ve guncelleme ayni komuttur. Anahtar, cuzdan veya hesap istemez; disariya port acmaz.
 set -euo pipefail
 REPO="${REPO:-https://github.com/0xdefimaster/neutralbasis.git}"
@@ -26,7 +26,7 @@ fi
 
 cat > /etc/systemd/system/nb-fark.service <<UNIT
 [Unit]
-Description=7 borsa fonlama + fiyat farki (PAPER, emir gondermez)
+Description=5 borsa fonlama + fiyat farki (PAPER, emir gondermez)
 Wants=network-online.target
 After=network-online.target
 

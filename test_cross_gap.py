@@ -1,4 +1,4 @@
-"""Seven-exchange paper funding + price-gap desk. Every price here is MOCK: these tests check mechanics
+"""Five-exchange paper funding + price-gap desk. Every price here is MOCK: these tests check mechanics
 and accounting, they are not evidence that the strategy earns money."""
 import datetime as dt
 import json
@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import cross_gap as cg
+import gap_streams as gs
 
 
 def utc(*a):
@@ -14,8 +15,9 @@ def utc(*a):
 
 
 T0 = utc(2026, 12, 21, 15, 1)
-CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0, sample_s=0, leg_usd=300.0, balance=1400.0)
-A, B = "Lighter", "Hyperliquid"
+CFG = dict(min_obs=20, min_span_h=0.3, base_every_s=0, sample_s=0, leg_usd=300.0, balance=1000.0,
+           min_net_bps=10.0, max_skew_s=15)
+A, B = "Lighter", "RISEx"
 
 
 def q(ts, mid=100.0, half=1.0, index=100.0, funding=0.0):
@@ -156,8 +158,8 @@ class FundingTests(Base):
         b[B]["funding"] = 0.0002
         d.accrue(self.t + 120, p, b[A], b[B])
         self.assertIsNone(d.exit_reason(self.t + 3 * 3600, p, b[A], b[B]))
-        d.s["pos"].append(dict(p, asset="Y", long="QFEX", short="TxFlow"))
-        self.assertEqual(d.blocked(dict(s, asset="Z", long="RISEx", short="Extended")), "POSITION_LIMIT")
+        d.s["pos"].append(dict(p, asset="Y", long="QFEX", short="Variational"))
+        self.assertEqual(d.blocked(dict(s, asset="Z", long="Lighter", short="Extended")), "POSITION_LIMIT")
 
     def test_payment_follows_the_exchange_interval(self):
         d, p = self.opened()
@@ -174,12 +176,12 @@ class MatchTests(Base):
         d = cg.Desk(CFG)
         V, X = "Variational", "Extended"
         d.scan(T0, "X", {V: q(T0 - 300), X: q(T0, 100)}, {V: row(0), X: row(3.5)}, True)
-        self.assertEqual(d.why[("X", V, X)], "UNSYNCED")
+        self.assertEqual(d.why[("X", X, V)], "UNSYNCED")
         late = {V: q(T0 - 5, 100), X: q(T0 + 55, 105)}
         d.scan(T0 + 55, "X", late, {V: row(0), X: row(3.5)}, True)
-        self.assertAlmostEqual(d.hist[("X", V, X)][0][1], 0)  # compared with 100, not 105
+        self.assertAlmostEqual(d.hist[("X", X, V)][0][1], 0)  # compared with 100, not 105
         d.scan(T0 + 58, "X", late, {V: row(0), X: row(3.5)}, True)
-        self.assertEqual(len(d.hist[("X", V, X)]), 1)
+        self.assertEqual(len(d.hist[("X", X, V)]), 1)
 
 
 class PositionTests(Base):
@@ -199,7 +201,7 @@ class PositionTests(Base):
         c = d.s["closed"][0]
         self.assertAlmostEqual(c["net"], 300 * 45 / 1e4, delta=0.03)  # 60 - 9 fee - 4 spread - 2 slip
         self.assertAlmostEqual(c["fees"], 300 * 9 / 1e4, delta=0.01)
-        self.assertAlmostEqual(d.total(), 1400 + c["net"])
+        self.assertAlmostEqual(d.total(), 1000 + c["net"])
         self.assertEqual(d.s["pos"], [])
 
     def test_both_legs_have_the_same_quantity_on_the_coarser_step(self):
@@ -252,7 +254,7 @@ class PositionTests(Base):
         d, p = self.opened()
         s = dict(asset="Y", why="GAP", long=A, short="QFEX")
         self.assertEqual(d.blocked(s), "NO_MARGIN")  # Lighter's 200 $ already carries 150 $
-        s["long"] = "RISEx"
+        s["long"] = "Extended"
         self.assertIsNone(d.blocked(s))
         self.assertEqual(d.blocked({**s, "asset": "X"}), "ASSET_OPEN")
         d.s["halted"] = True
@@ -285,36 +287,19 @@ class ReadTests(unittest.TestCase):
                     dict(good, asks=[dict(price="10.1", remaining_base_amount="1")])):
             with self.assertRaises(cg.BadData):
                 cg.book("Lighter", r, 300, lambda u, bad=bad: bad)
-        old = dict(levels=[[dict(px="9", sz="100")], [dict(px="10", sz="100")]], time=(T0 - 60) * 1000)
+        old = dict(bids=[["9", "100"]], asks=[["10", "100"]], timestamp=(T0 - 60) * 1000)
         with self.assertRaises(cg.BadData):
-            cg.book("Hyperliquid", r, 300, lambda u, b: old, lambda: T0)
-
-    def test_txflow_funding_is_a_percent_over_its_own_interval(self):
-        def get(u, b):
-            if b["type"] == "l2Book":
-                return dict(data=dict(time=T0 * 1000, levels=[[dict(px="99", sz="100")], [dict(px="101", sz="100")]]))
-            return dict(data=dict(nodeCtx=dict(oraclePx="100", funding="0.08", prevFundingTime=0, nextFundingTime=8 * 3600000)))
-        x = cg.book("TxFlow", row(4.5), 300, get, lambda: T0)
-        self.assertAlmostEqual(x["funding"], 0.0001)
-        self.assertEqual(x["index"], 100)
+            cg.book("QFEX", r, 300, lambda u: old, lambda: T0)
 
     def test_listings(self):
-        meta = [dict(universe=[dict(name="BTC", szDecimals=3, maxLeverage=40), dict(name="OLD", szDecimals=1, maxLeverage=3, isDelisted=True)]),
-                [dict(oraclePx="100", funding="0.00001", dayNtlVlm="5")] * 2]
-        xyz = [dict(universe=[dict(name="xyz:TSLA", szDecimals=3, maxLeverage=20, growthMode="enabled", deployerFeeScale="1.0"),
-                              dict(name="xyz:ABC", szDecimals=3, maxLeverage=20, deployerFeeScale="0.5"),
-                              dict(name="xyz:NOFEE", szDecimals=3, maxLeverage=20)]),
-               [dict(oraclePx="100", funding="0", dayNtlVlm="5")] * 3]
-        x = cg.list_hyperliquid(lambda u, b: xyz if "dex" in b else meta)
-        self.assertEqual(sorted(x), ["ABC", "BTC", "TSLA"])  # an unknown fee is left out, not guessed
-        self.assertAlmostEqual(x["TSLA"]["fee"], 0.9)
-        self.assertAlmostEqual(x["ABC"]["fee"], 6.75)
-        self.assertAlmostEqual(x["BTC"]["fee"], 4.5)
         d = dict(symbol="ETH", market_id=0, status="active", market_type="perp", taker_fee="0.0000", index_price="100",
-                 supported_size_decimals=2, daily_quote_token_volume=1, min_base_amount="0.1", min_initial_margin_fraction=200)
-        got = cg.list_lighter(lambda u: dict(order_book_details=[d, {**d, "symbol": "PAID", "taker_fee": "0.0500"}]) if "Details" in u
+                 supported_size_decimals=2, daily_quote_token_volume=1, min_base_amount="0.1", min_initial_margin_fraction=200, strategy_index=2)
+        got = cg.list_lighter(lambda u: dict(order_book_details=[
+            d, {**d, "symbol": "PAID", "taker_fee": "0.0500"}, {**d, "symbol": "BTC"}, {**d, "symbol": "AAPL", "strategy_index": 5},
+            {**d, "symbol": "IWM", "strategy_index": 5}, {**d, "symbol": "XAG", "strategy_index": 3}]) if "Details" in u
                               else dict(funding_rates=[dict(market_id=0, exchange="lighter", rate=0.0008), dict(market_id=0, exchange="binance", rate=1)]))
-        self.assertEqual(list(got), ["ETH"])
+        self.assertEqual({a: (r["crypto"], r["us"]) for a, r in got.items()}, {
+            "ETH": (True, False), "BTC": (True, False), "AAPL": (False, True), "IWM": (False, True), "XAG": (False, False)})
         self.assertAlmostEqual(got["ETH"]["funding"], 0.0001)
 
     def test_variational_and_extended_listings(self):
@@ -348,46 +333,127 @@ class ReadTests(unittest.TestCase):
         self.assertFalse(cg.session_open(None, utc(2026, 12, 21, 15)))
         self.assertFalse(cg.session_open(dict(h, tz="Asia/Seoul"), utc(2026, 12, 21, 15)))
 
-    def test_choice_needs_two_exchanges_and_one_product(self):
-        a = {"BTC": row(0), "QNT": {**row(0), "index": 62.0}, "SOLO": row(0)}
-        b = {"BTC": row(0), "QNT": {**row(0), "index": 117.0}}
-        self.assertEqual(cg.choose({"QFEX": a, "Lighter": b}, 10), ["BTC"])
-        b["QNT"], c = {**row(0), "index": 62.1}, {"QNT": {**row(0), "index": 117.0}}
-        self.assertIn("QNT", cg.choose({"QFEX": a, "Lighter": b, "Extended": c}, 10))  # one odd product hides nothing
+    def test_every_asset_on_two_exchanges_is_watched(self):
+        a, b, c = {"BTC": 1, "SOLO": 1}, {"BTC": 1, "WLD": 1}, {"WLD": 1}
+        self.assertEqual(cg.shared({"QFEX": a, "Lighter": b, "Extended": c}), ["BTC", "WLD"])
 
-    def test_choice_adds_wide_funding_and_respects_the_lighter_limit(self):
-        def x(vol, rate):
-            return {**row(0), "volume": vol, "funding": rate}
-        a = {"BIG": x(9e9, 0), "MID": x(9e8, 0), "XMR": x(1e6, -0.001), "TINY": x(1e3, 0.01)}
-        b = {"BIG": x(9e9, 0), "MID": x(9e8, 0), "XMR": x(1e6, 0.0), "TINY": x(1e3, 0)}
-        self.assertEqual(cg.choose({"QFEX": a, "Extended": b}, 2, 1, 1e5), ["BIG", "XMR"])
-        self.assertEqual(cg.choose({"QFEX": a, "Lighter": b}, 4, 0, 1e5, 1), ["BIG"])
+    def test_widen_keeps_the_earlier_price_and_adds_the_size_cost(self):
+        x = cg.widen(q(T0, 100, half=1), q(T0 + 40, 200, half=5))
+        self.assertAlmostEqual(x["sell"], 99.95)
+        self.assertAlmostEqual(x["buy"], 100.05)
+        self.assertEqual(x["at"], T0)
+
+
+class StreamTests(unittest.TestCase):
+    def test_messages_of_each_exchange(self):
+        s = gs.Stream("Lighter")
+        s.apply(dict(type="update/ticker", channel="ticker:7", ticker=dict(b=dict(price="9", size="1"), a=dict(price="10", size="2"))))
+        s.apply(dict(type="connected"))
+        self.assertEqual(s.top, {7: (9.0, 1.0, 10.0, 2.0)})
+        s.apply(dict(type="update/ticker", channel="ticker:7", ticker=dict(b=dict(price="0", size="0"), a=dict(price="10", size="2"))))
+        self.assertEqual(s.top, {})  # one side empty: no price
+        s = gs.Stream("Extended")
+        s.apply(dict(type="SNAPSHOT", data=dict(m="BTC-USD", b=[dict(p="9", q="1")], a=[dict(p="10", q="2")])))
+        self.assertEqual(s.top["BTC-USD"], (9.0, 1.0, 10.0, 2.0))
+        s = gs.Stream("QFEX")
+        s.apply(dict(type="bbo", symbol="AAPL-USD", bid=[["9", "1"]], ask=[["10", "2"]]))
+        s.apply(dict(type="subscribed", contents=[dict(symbol="X")]))
+        self.assertEqual(s.top, {"AAPL-USD": (9.0, 1.0, 10.0, 2.0)})
+
+    def test_risex_book_is_rebuilt_from_changes(self):
+        def m(kind, bids, asks):
+            return dict(channel="orderbook", type=kind, market_id="1", data=dict(
+                bids=[dict(price=p, quantity=x) for p, x in bids], asks=[dict(price=p, quantity=x) for p, x in asks]))
+        s = gs.Stream("RISEx")
+        s.apply(m("update", [("9", "1")], [("10", "1")]))
+        self.assertEqual(s.top, {})  # nothing before the full picture
+        s.apply(m("snapshot", [("9", "1"), ("8", "5")], [("10", "1"), ("11", "4")]))
+        s.apply(m("update", [("9", "0")], [("10", "0"), ("10.5", "3")]))
+        self.assertEqual(s.top[1], (8.0, 5.0, 10.5, 3.0))
+
+    def test_a_broken_link_forgets_every_price(self):
+        class Fake:
+            def __init__(self, url):
+                self.n = 0
+
+            def recv(self):
+                self.n += 1
+                if self.n > 1:
+                    raise ConnectionError("closed")
+                return json.dumps(dict(type="SNAPSHOT", data=dict(m="A", b=[dict(p="9", q="1")], a=[dict(p="10", q="1")])))
+
+            def send(self, op, data=b""):
+                pass
+
+            def close(self):
+                pass
+        s = gs.Stream("Extended", connect=Fake)
+        s.markets = ("A",)
+        with self.assertRaises(ConnectionError):
+            s.once()
+        self.assertEqual((s.count, s.top, s.alive), (1, {}, 0.0))
+
+    def test_only_public_subscriptions_can_be_sent(self):
+        sent = json.dumps([gs.requests(v, m) for v, m in (("Lighter", [1]), ("QFEX", ["A-USD"]), ("RISEx", [2]), ("Extended", ["B"]))])
+        self.assertEqual(json.loads(sent), [
+            [dict(type="subscribe", channel="ticker/1")], [dict(type="subscribe", channels=["bbo"], symbols=["A-USD"])],
+            [dict(method="subscribe", params=dict(channel="orderbook", market_ids=[2]))], []])
+        with self.assertRaises(ValueError):
+            gs.requests("Lighter", ["1/../../account"])
+
+    def test_live_prices_need_a_living_stream(self):
+        class S:
+            top, alive, error, want = {"1": (99.0, 1.0, 101.0, 1.0)}, T0, None, staticmethod(lambda m: None)
+        live = cg.Live(cg.CONFIG, clock=lambda: T0, streams={A: S(), B: S()})
+        live.lists, live.universe = {A: {"X": row(0.0)}, B: {"X": row(3.0)}}, ["X"]
+        live.read, live.next = {A: T0, B: T0}, {v: T0 + 99 for v in cg.VENUES}
+        self.assertEqual(set(live.tick()[2]["X"]), {A, B})
+        self.assertEqual(live.tick()[2]["X"][A]["mid"], 100)
+        live.streams[B].alive = T0 - 60
+        self.assertEqual(set(live.tick()[2]["X"]), {A})
+        self.assertIn(B + " akis", live.tick()[1])
+
+    def test_extended_fill_uses_the_pushed_price_not_its_old_full_book(self):
+        class S:
+            top, alive, error = {"1": (199.99, 1.0, 200.01, 1.0)}, T0, None
+        stale = dict(data=dict(bid=[dict(price="99.9", qty="9")], ask=[dict(price="100.1", qty="9")]))
+        live = cg.Live(cg.CONFIG, get=lambda u: stale, clock=lambda: T0, streams={"Extended": S()})
+        x = live.depth("X", ["Extended"], {"Extended": {"X": row(3.5)}})["Extended"]
+        self.assertAlmostEqual(x["mid"], 200)
+        self.assertAlmostEqual(x["buy"], 200.2)
+        live.streams["Extended"].alive = T0 - 60
+        self.assertIsNone(live.depth("X", ["Extended"], {"Extended": {"X": row(3.5)}}))
 
 
 class RoundTests(unittest.TestCase):
-    """Whole rounds with a MOCK reader: history, entry, restart, exit."""
+    """Whole rounds with MOCK live prices: history, entry, restart, exit."""
 
-    class Reader:
+    class Live:
+        rows, other = {A: {"X": row(0.0)}, B: {"X": row(4.5)}}, {"QFEX": "URLError"}
+        universe = ["X"]
+
         def __init__(self):
-            self.t, self.gap, self.i = T0, 0.0, 0
+            self.t, self.gap, self.i, self.full = T0, 0.0, 0, None
 
         def clock(self):
             return self.t
 
-        def lists(self):
-            r = {A: {"X": row(0.0)}, B: {"X": row(4.5)}, "RISEx": {}, "TxFlow": {}}
-            return r, {"QFEX": "URLError"}
-
-        def books(self, want, lists, usd):
-            self.i += 1
+        def quotes(self, gap):
             m = 100 + self.i / 1000
-            x = {A: q(self.t, m), B: q(self.t, m * (1 + (self.gap + (-1) ** self.i * 0.5) / 1e4))}
-            return {"X": {v: x[v] for v, _ in want}}, {}
+            return {v: q(self.t, m * (1 + x / 1e4)) for v, x in zip(self.rows, (0, gap))}
+
+        def tick(self):
+            self.i += 1
+            return self.rows, self.other, {"X": self.quotes(self.gap + (-1) ** self.i * 0.5)}
+
+        def depth(self, asset, venues, lists):
+            x = self.quotes(self.gap if self.full is None else self.full)
+            return {v: x[v] for v in venues}
 
     def test_entry_restart_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "x.sqlite3")
-            s, r = cg.Store(path), self.Reader()
+            s, r = cg.Store(path), self.Live()
             d = s.desk(CFG)
             for _ in range(30):
                 cg.step(s, d, r)
@@ -407,12 +473,13 @@ class RoundTests(unittest.TestCase):
             _, ev = cg.step(s, d2, r)
             self.assertEqual(ev[-1]["reason"], "CONVERGED")
             self.assertGreater(d2.total(), 1001)
+            self.assertEqual(d2.rates[("X", A)], d.rates[("X", A)])
             text = cg.report(s)
             self.assertIn("QFEX (URLError)", text)
             self.assertIn("CONVERGED", text)
             total = d2.total()
             d3 = s.desk(dict(CFG, leg_usd=100.0))  # changed settings: new money, old result kept
-            self.assertEqual((d3.total(), d3.s["closed"]), (1400, []))
+            self.assertEqual((d3.total(), d3.s["closed"]), (1000, []))
             self.assertGreater(len(d3.hist[("X", A, B)]), 20)
             old = json.loads(s.db.execute("select v from kv where k like 'period:%'").fetchone()[0])
             self.assertAlmostEqual(sum(old["state"]["cash"].values()), total)
@@ -421,15 +488,8 @@ class RoundTests(unittest.TestCase):
     def test_variational_waits_for_a_quote_made_after_the_signal(self):
         V, X = "Variational", "Extended"
 
-        class Slow(self.Reader):
-            def lists(self):
-                return {V: {"X": {**row(0.0), "step": 1e-9}}, X: {"X": row(3.5)}, "RISEx": {}, "TxFlow": {}}, {}
-
-            def books(self, want, lists, usd):
-                self.i += 1
-                m = 100 + self.i / 1000
-                x = {V: {**q(self.t - 8, m), "index": 100.4}, X: q(self.t, m * (1 + (self.gap + (-1) ** self.i * 0.5) / 1e4))}
-                return {"X": {v: x[v] for v, _ in want}}, {}
+        class Slow(self.Live):
+            rows, other = {V: {"X": {**row(0.0), "step": 1e-9}}, X: {"X": row(3.5)}}, {}
         s, r = cg.Store(":memory:"), Slow()
         d = s.desk(CFG)
         for _ in range(30):
@@ -437,6 +497,8 @@ class RoundTests(unittest.TestCase):
             r.t += 60
         r.gap = 60
         cg.step(s, d, r)
+        self.assertEqual((len(d.s["pos"]), len(d.s["pending"])), (0, 1))
+        cg.step(s, d, r)  # still the same quote
         self.assertEqual((len(d.s["pos"]), len(d.s["pending"])), (0, 1))
         r.t += 60
         _, ev = cg.step(s, d, r)
@@ -451,11 +513,25 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(d.s["closed"][0]["reason"], "CONVERGED")
         s.db.close()
 
+    def test_a_gap_that_is_not_in_the_full_books_is_not_traded(self):
+        s, r = cg.Store(":memory:"), self.Live()
+        d = s.desk(CFG)
+        for _ in range(30):
+            cg.step(s, d, r)
+            r.t += 60
+        r.gap, r.full = 60, 5
+        self.assertEqual([e["kind"] for e in cg.step(s, d, r)[1]], ["ENTRY_GONE"])
+        r.t += 4
+        self.assertEqual(cg.step(s, d, r)[1], [])  # rests before asking for the books again
+        self.assertEqual(d.s["pos"], [])
+        s.db.close()
+
     def test_no_trading_vocabulary(self):
-        with open(cg.__file__, encoding="utf8") as f:
-            src = f.read()
-        for word in ("/exchange", "private_key", "api_key", "Authorization", "signature", "wss://"):
-            self.assertNotIn(word, src)
+        for module in (cg, gs):
+            with open(module.__file__, encoding="utf8") as f:
+                src = f.read()
+            for word in ("/exchange", "private_key", "api_key", "signature", "sendTx", "auth_v2", "makers", "orders"):
+                self.assertNotIn(word, src)
 
 
 if __name__ == "__main__":

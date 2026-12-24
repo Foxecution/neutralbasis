@@ -1,30 +1,35 @@
 """Cross-exchange FUNDING + PRICE-GAP desk. PAPER ONLY.
 
-RISEx, Lighter, QFEX, Hyperliquid, TxFlow, Variational, Extended. Reads public market data
-and simulates everything else: no account, no key, no order. Always long one exchange and
-short another, same quantity. Two reasons to open, one shared wallet:
+Extended, Lighter, Variational, RISEx, QFEX. Reads public market data and simulates everything
+else: no account, no key, no order. Always long one exchange and short another, same quantity.
+Two reasons to open, one shared wallet:
 
   GAP      the gap between two books left that pair's OWN recorded normal level. Funding is
            counted only when it costs money.
   FUNDING  the short side is paid more than the long side pays. Counted with the lower of
            today's rate and the 24 h median, for 72 h; costs must be repaid within 36 h.
 
-Both must leave `min_net_bps` after the four taker fees, both spreads and slippage.
+After four taker fees, both spreads and slippage a GAP must leave 5 bps, a FUNDING trade 10 bps.
 
-Known limits, on purpose visible in the report:
-  - books are read about once a minute; shorter gaps are not seen;
-  - Variational publishes INDICATIVE quotes in one-minute batches, each 4-63 s old. They are
-    compared only with a book of the other exchange read within 15 s of the quote, and a
-    paper fill waits for a quote made after the signal;
-  - both legs are assumed to fill; real legs can fail;
+How it looks at prices:
+  - four exchanges push their best bid/ask (gap_streams.py); every pair of every asset listed on at
+    least two exchanges is compared every 2 seconds;
+  - before a paper fill both full order books are read again and the whole test is repeated on them;
+  - Variational publishes INDICATIVE quotes in one-minute batches, each 4-63 s old. A quote is compared
+    with the other exchange's price AT THE MOMENT of that quote, and a paper fill waits for the next one.
+
+Known limits:
+  - both legs are assumed to fill at the second reading; real legs can fail;
+  - Extended's full book is up to a minute old, so only its size cost is used, never its price;
   - funding is booked at each exchange's own interval from the last published ESTIMATE;
-  - the RISEx taker fee is third-party information (no public official table was readable).
+  - the RISEx taker fee is third-party information (its official fee answer needs a login).
 
-Usage: python cross_gap.py run [--minutes N] | once | status   [--db PATH]
+Usage: python cross_gap.py run [--minutes N] | status   [--db PATH]
 """
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import gzip
 import json
 import os
 import re
@@ -36,25 +41,23 @@ import time
 import urllib.error
 import urllib.request
 
+from gap_streams import AGENT, Stream
+
 DEFAULT_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data-gap", "cross_gap.sqlite3")
 HOUR = 3600
-VENUES = ("RISEx", "Lighter", "QFEX", "Hyperliquid", "TxFlow", "Variational", "Extended")
+VENUES = ("Extended", "Lighter", "Variational", "RISEx", "QFEX")
 API = {
     "RISEx": "https://api.rise.trade/v1/",
     "Lighter": "https://mainnet.zklighter.elliot.ai/api/v1/",
     "QFEX": "https://api.qfex.com/",
-    "Hyperliquid": "https://api.hyperliquid.xyz/info",
-    "TxFlow": "https://rpc.txflow.com/info",
     "Variational": "https://omni-client-api.prod.ap-northeast-1.variational.io/metadata/v2/stats",
     "Extended": "https://api.starknet.extended.exchange/api/v1/info/markets",
 }
 QFEX_VERSION = "?api_version=2026-10-29"  # pinned contract
-# Lowest-tier taker fees in bps, read 2026-12-24. Hyperliquid stock markets are computed per market.
+# Lowest-tier taker fees in bps, read 2026-12-24.
 FEES = {
-    "RISEx": 3.0,         # NOT VERIFIED: several third-party pages agree; official page unreachable
+    "RISEx": 3.0,         # NOT VERIFIED: several third-party pages agree; /v1/user/fees needs a login
     "Lighter": 0.0,       # docs.lighter.xyz, Standard account; the live market fee must also be 0
-    "Hyperliquid": 4.5,   # Hyperliquid fees, tier 0
-    "TxFlow": 4.5,        # docs.txflow.com/trade/fees, VIP 0
     "QFEX": 5.0,          # docs.qfex.com/qfex/fees, tier 5: commodities and indices
     "QFEX_EQUITY": 10.0,  # same page: single stocks
     "Variational": 0.0,   # docs.variational.io: no trading fee, the cost is inside the quote
@@ -64,7 +67,7 @@ FEES = {
 # Same underlying, different ticker. The live index comparison still has to confirm every pair.
 ALIAS = {
     "GOLD": "XAU", "SILVER": "XAG", "BRENTOIL": "BZ", "BRENT": "BZ", "WTI": "CL", "SP500": "US500",
-    "XYZ100": "US100", "SKHX": "SKHYNIX", "SKHYNIXUSD": "SKHYNIX", "SMSN": "SAMSUNG", "SAMSUNGUSD": "SAMSUNG",
+    "SKHX": "SKHYNIX", "SKHYNIXUSD": "SKHYNIX", "SMSN": "SAMSUNG", "SAMSUNGUSD": "SAMSUNG",
     "HYUNDAIUSD": "HYUNDAI", "XCU": "COPPER", "NG": "NATGAS", "PLATINUM": "XPT", "PALLADIUM": "XPD",
     "XBR": "BZ", "XNG": "NATGAS", "SPX500m": "US500", "TECH100m": "US100",
 }
@@ -72,14 +75,14 @@ ALIAS = {
 # cannot be confirmed as the same instrument there.
 CURVE = {"CL", "BZ", "NATGAS", "COPPER"}
 CONFIG = dict(
-    balance=1000.0, leg_usd=200.0, leverage=2.0, maintenance=0.05, slip_bps=0.5,
-    min_net_bps=10.0, sigmas=3.0, max_dev_bps=500.0, max_index_bps=25.0, max_mark_bps=200.0,
-    window_h=72, min_span_h=6, min_obs=120, sample_s=150, base_every_s=300,
+    balance=1250.0, leg_usd=200.0, leverage=2.0, maintenance=0.05, slip_bps=0.5,
+    min_net_bps=5.0, fund_min_net_bps=10.0, sigmas=3.0, max_dev_bps=500.0, max_index_bps=25.0, max_mark_bps=200.0,
+    window_h=72, min_span_h=6, min_obs=100, sample_s=180, base_every_s=300,
     converged_bps=2.0, stop_bps=40.0, max_hold_h=24, halt_loss=0.05,
     fund_hold_h=72, fund_repay_h=36, fund_window_h=24, fund_min_h=12, fund_share=0.8,
     fund_max_hold_h=168, fund_stop_bps=80.0, fund_weak_h=2, fund_positions=2,
-    max_positions=3, universe=50, by_funding=15, min_volume=250000.0, lighter_cap=45,
-    max_skew_s=15, wait_s=240, frozen_s=900, poll_s=60,
+    max_positions=4, max_skew_s=5, wait_s=240, frozen_s=900,
+    tick_s=2, list_s=60, quote_s=15, save_s=30, check_s=3, cool_s=30, blind_s=60, keep_days=14,
 )
 
 
@@ -106,17 +109,13 @@ def ticker(s):
     return ALIAS.get(s, s), k
 
 
-def call(url, body=None, timeout=12):
-    h = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (compatible; market-data-reader/1.0)"}
-    if url == API["TxFlow"]:
-        h["x-api-version"] = "2026-08-16"  # documented; the answer shape depends on it
-    if body is not None:
-        h["Content-Type"] = "application/json"
-        body = json.dumps(body).encode()
+def call(url, timeout=12):
+    h = {"Accept": "application/json", "User-Agent": AGENT, "Accept-Encoding": "gzip"}
     for last in (False, True):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, body, h), timeout=timeout) as r:
-                return json.loads(r.read(20_000_000))
+            with urllib.request.urlopen(urllib.request.Request(url, None, h), timeout=timeout) as r:
+                data = r.read(20_000_000)
+                return json.loads(gzip.decompress(data) if r.headers.get("Content-Encoding") == "gzip" else data)
         except urllib.error.HTTPError as ex:  # one polite retry when the server is busy
             if last or ex.code not in (429, 500, 502, 503, 504):
                 raise
@@ -146,32 +145,14 @@ def clean(out):
     return {a: r for a, r in out.items() if r}
 
 
-def list_hyperliquid(get=call):
-    out = {}
-    for dex in (None, "xyz"):
-        body = {"type": "metaAndAssetCtxs"}
-        if dex:
-            body["dex"] = dex
-        meta, ctx = get(API["Hyperliquid"], body)
-        for u, x in zip(meta["universe"], ctx):
-            def make(k, u=u, x=x):
-                if u.get("isDelisted") or (dex and u.get("haltTrading")):
-                    return None
-                fee = FEES["Hyperliquid"]
-                if dex:  # HIP-3: 1+scale below 1, else 2*scale; growth mode pays a tenth
-                    s = float(u["deployerFeeScale"])
-                    fee *= (1 + s if s < 1 else 2 * s) * (0.1 if u.get("growthMode") == "enabled" else 1)
-                return row(u["name"], k, num(x["oraclePx"]), num(x["funding"]), 10.0 ** -u["szDecimals"], fee,
-                           num(x["dayNtlVlm"]), not dex, max_leverage=num(u["maxLeverage"]))
-            put(out, u["name"], make)
-    return clean(out)
-
-
 def list_lighter(get=call):
     details = get(API["Lighter"] + "orderBookDetails")["order_book_details"]
     # "rate" is an 8-hour equivalent for every exchange in this answer
     rates = {q["market_id"]: num(q["rate"]) for q in get(API["Lighter"] + "funding-rates")["funding_rates"]
              if q.get("exchange") == "lighter"}
+    # Lighter puts every market in a risk group; BTC's group is crypto, AAPL's is US stocks
+    group = {q["symbol"]: q.get("strategy_index") for q in details}
+    coin, stock = group.get("BTC"), group.get("AAPL")
     out = {}
     for q in details:
         def make(k, q=q):
@@ -179,9 +160,12 @@ def list_lighter(get=call):
                     or (q.get("market_config") or {}).get("force_reduce_only"):
                 return None
             r = rates.get(q["market_id"])
-            return row(q["market_id"], k, num(q["index_price"]), None if r is None else r / 8,
+            x = row(q["market_id"], k, num(q["index_price"]), None if r is None else r / 8,
                        10.0 ** -q["supported_size_decimals"], FEES["Lighter"], num(q["daily_quote_token_volume"]),
-                       None, num(q["min_base_amount"]), 1e4 / q["min_initial_margin_fraction"])
+                    None if coin is None else q["strategy_index"] == coin, num(q["min_base_amount"]),
+                    1e4 / q["min_initial_margin_fraction"])
+            x["us"] = stock is not None and q["strategy_index"] == stock
+            return x
         put(out, q["symbol"], make)
     return clean(out)
 
@@ -196,7 +180,7 @@ def list_risex(get=call):
                 return None
             hours = float(q["funding_interval"]) / 3.6e12
             r = num(q["current_funding_rate"])
-            return row(q["market_id"], k, num(q["index_price"]), None if r is None else r / hours,
+            return row(int(q["market_id"]), k, num(q["index_price"]), None if r is None else r / hours,
                        num(c["step_size"]), FEES["RISEx"], num(q["quote_volume_24h"]), q["category"] == "crypto",
                        num(c["min_order_size"]), num(c["max_leverage"]), hours)
         put(out, q.get("underlying") or "?", make)
@@ -221,20 +205,6 @@ def list_qfex(get=call):
             x["hours"] = f["market_hours"]
             return x
         put(out, q["base_currency"], make)
-    return clean(out)
-
-
-def list_txflow(get=call):
-    """Names only: index and funding come per market with the book (no bulk endpoint exists)."""
-    out = {}
-    for d in get(API["TxFlow"], {"type": "perpMeta", "exchangeId": "all"})["data"]["universe"]:
-        def make(k, d=d):
-            if d["haltTrading"] or d["delisted"] or d["quoteCurrency"] != "USDC":
-                return None
-            step = num(d["basePrecision"])
-            return dict(market=str(d["index"]), k=k, index=None, funding=None, step=step * k, fee=FEES["TxFlow"],
-                        volume=None, crypto=None, minimum=step * k, lev=num(d["maxLeverage"]), every=1.0)
-        put(out, d["baseCurrency"], make)
     return clean(out)
 
 
@@ -275,11 +245,15 @@ def list_extended(get=call):
     return clean(out)
 
 
-LISTS = {"Variational": list_variational, "Extended": list_extended, "RISEx": list_risex, "Lighter": list_lighter, "QFEX": list_qfex,
-         "Hyperliquid": list_hyperliquid, "TxFlow": list_txflow}
+LISTS = {"Variational": list_variational, "Extended": list_extended, "RISEx": list_risex,
+         "Lighter": list_lighter, "QFEX": list_qfex}
 
 
-# ---- order books ----
+def shared(lists):
+    """Every asset listed on at least two exchanges."""
+    return sorted(a for a in {a for v in lists.values() for a in v} if sum(a in v for v in lists.values()) > 1)
+
+
 def vwap(levels, usd):
     """Average price for `usd` of notional, or None when the visible book is too thin."""
     left = usd
@@ -320,7 +294,7 @@ def session_open(hours, ts):
 
 def book(venue, r, usd, get=call, clock=time.time):
     """Fresh executable prices for one market, per unit of the asset."""
-    m, extra = r["market"], {}
+    m = r["market"]
     if venue == "Variational":
         at, x = r["quote"]
         side = x["size_1k" if usd <= 1000 else "size_100k"]
@@ -341,19 +315,9 @@ def book(venue, r, usd, get=call, clock=time.time):
     elif venue == "Extended":
         d = get(API["Extended"] + "/%s/orderbook" % m)["data"]
         bids, asks, at = [[(num(x["price"]), num(x["qty"])) for x in d[s]] for s in ("bid", "ask")] + [None]
-    elif venue == "QFEX":
+    else:
         d = get(API["QFEX"] + "md/orderbook/" + m + QFEX_VERSION)
         bids, asks, at = [[(num(x[0]), num(x[1])) for x in d[s]] for s in ("bids", "asks")] + [d["timestamp"] / 1000]
-    else:
-        d = get(API[venue], {"type": "l2Book", "coin": m})
-        d = d.get("data") or d
-        bids, asks, at = [[(num(x["px"]), num(x["sz"])) for x in s] for s in d["levels"]] + [d["time"] / 1000]
-        if venue == "TxFlow":
-            c = get(API["TxFlow"], {"type": "activeAssetCtx", "coin": m})
-            c = (c.get("data") or c)["nodeCtx"]
-            hours = (c["nextFundingTime"] - c["prevFundingTime"]) / 3.6e6
-            extra = dict(index=num(c["oraclePx"]) / r["k"], funding=num(c["funding"]) / 100 / hours,  # percent
-                         every=hours)
     got = clock()
     if at is not None and abs(got - at) > 30:
         raise BadData("old book")
@@ -366,36 +330,22 @@ def book(venue, r, usd, get=call, clock=time.time):
         raise BadData("thin book")
     k = r["k"]
     return dict(at=got, sell=sell / k, buy=buy / k, mid=(bids[0][0] + asks[0][0]) / 2 / k,
-                index=r["index"], funding=r["funding"], every=r["every"]) | extra
+                index=r["index"], funding=r["funding"], every=r["every"])
 
 
-def choose(lists, size, by_funding=0, min_volume=0.0, lighter_cap=10 ** 9):
-    """Mostly the assets with the most trading on their SECOND most active exchange, plus the
-    widest funding differences among those with some real volume."""
-    found = []
-    for a in sorted({a for v in lists.values() for a in v}):
-        rows = [v[a] for v in lists.values() if a in v]
-        idx = [r["index"] for r in rows if r["index"]]
-        if idx:  # a same-named but different product must not hide the real ones
-            centre = max(idx, key=lambda x: sum(abs(y / x - 1) < 0.02 for y in idx))
-            rows = [r for r in rows if not r["index"] or abs(r["index"] / centre - 1) < 0.02]
-        if len(rows) < 2:
-            continue
-        vol = sorted((r["volume"] or 0.0 for r in rows), reverse=True)
-        rates = [r["funding"] for r in rows if r["funding"] is not None and (r["volume"] or 0) >= min_volume]
-        found.append((a, vol[1], vol[0], max(rates) - min(rates) if len(rates) > 1 else 0.0))
-    liquid = [x[0] for x in sorted(found, key=lambda x: (-x[1], -x[2], x[0]))]
-    funded = [x[0] for x in sorted(found, key=lambda x: -x[3]) if x[3] > 0]
-    out, lighter = [], 0
-    for group, limit in ((liquid, size - by_funding), (funded, size), (liquid, size)):
-        for a in group:
-            if len(out) >= limit:
-                break
-            on = a in lists.get("Lighter", {})
-            if a not in out and (not on or lighter < lighter_cap):
-                out.append(a)
-                lighter += on
-    return out
+def best(r, top, at):
+    """A pushed best bid/ask as a quote. Size is checked later, on the full books."""
+    bid, _, ask, _ = top
+    if not 0 < bid < ask:
+        return None
+    k = r["k"]
+    return dict(at=at, sell=bid / k, buy=ask / k, mid=(bid + ask) / 2 / k, index=r["index"], funding=r["funding"], every=r["every"])
+
+
+def widen(q, full):
+    """The price at the earlier moment `q`, with the order-size cost of the full book read now."""
+    return dict(q, sell=q["mid"] * min(q["sell"] / q["mid"], full["sell"] / full["mid"]),
+                buy=q["mid"] * max(q["buy"] / q["mid"], full["buy"] / full["mid"]))
 
 
 # ---- engine ----
@@ -404,10 +354,11 @@ class Desk:
 
     def __init__(self, cfg=None, state=None):
         self.cfg = {**CONFIG, **(cfg or {})}
-        self.s = state or dict(pos=[], pending=[], closed=[], halted=False, started=None, universe=[],
-                               universe_at=0, cash={v: self.cfg["balance"] / len(VENUES) for v in VENUES})
+        self.s = state or dict(pos=[], pending=[], closed=[], halted=False, started=None,
+                               cash={v: self.cfg["balance"] / len(VENUES) for v in VENUES})
         self.hist, self.base, self.seen, self.events, self.why = {}, {}, {}, [], {}
         self.past, self.used, self.rates, self.radar, self.skipped = {}, {}, {}, {}, {}
+        self.cool, self.new, self.fresh, self.last_check = {}, [], {}, 0.0
 
     def event(self, ts, kind, **kw):
         self.events.append(dict(ts=ts, kind=kind, **kw))
@@ -417,16 +368,19 @@ class Desk:
 
     def record(self, ts, asset, a, b, gap):
         h = self.hist.setdefault((asset, a, b), [])
-        if not h or ts - h[-1][0] >= self.cfg["sample_s"]:
-            h.append((ts, gap))
+        if h and ts - h[-1][0] < self.cfg["sample_s"]:
+            return False
+        h.append((ts, gap))
+        return True
 
     def learn_rates(self, ts, asset, books):
         """One published rate per exchange and hour: the last one seen in that hour."""
         hour = int(ts // HOUR)
         for v, q in books.items():
-            if q["funding"] is not None:
-                h = self.rates.setdefault((asset, v), {})
+            h = self.rates.setdefault((asset, v), {})
+            if q["funding"] is not None and h.get(hour) != q["funding"]:
                 h[hour] = q["funding"]
+                self.fresh[(hour, asset, v)] = q["funding"]
                 for old in [x for x in h if x < hour - self.cfg["fund_window_h"]]:
                     del h[old]
 
@@ -441,30 +395,30 @@ class Desk:
 
     def pairs(self, asset, books):
         """(a, b, book a, book b, problem). A Variational quote is matched with the other
-        exchange's book read nearest to the moment of that quote, and used once per pair."""
-        for v, q in books.items():
-            h = self.past.setdefault((asset, v), [])
-            if not h or h[-1]["at"] != q["at"]:
-                h.append(q)
-                del h[:-3]
-        ok = {v: q for v, q in books.items() if not self.frozen(v, asset, q)}
-        names = [v for v in VENUES if v in ok]
+        exchange's price at the moment of that quote, and used once per pair."""
+        slow = books.get("Variational")
+        if slow:
+            for v, q in books.items():
+                if v != "Variational":
+                    h = self.past.setdefault((asset, v), [])
+                    h.append(q)
+                    while h[0]["at"] < q["at"] - 160:
+                        h.pop(0)
+        names = [v for v in VENUES if v in books and not self.frozen(v, asset, books[v])]
         for i, a in enumerate(names):
             for b in names[i + 1:]:
-                qa, qb = ok[a], ok[b]
-                if "Variational" in (a, b):
-                    at = ok["Variational"]["at"]
-                    if a == "Variational":
-                        qb = min(self.past[(asset, b)], key=lambda x: abs(x["at"] - at))
-                    else:
-                        qa = min(self.past[(asset, a)], key=lambda x: abs(x["at"] - at))
-                    if self.used.get((asset, a, b)) == at:
-                        yield a, b, qa, qb, "WAITING"
-                        continue
-                bad = self.usable(qa, qb, "Variational" in (a, b))
-                if not bad and "Variational" in (a, b):
-                    self.used[(asset, a, b)] = at
-                yield a, b, qa, qb, bad
+                qa, qb = books[a], books[b]
+                if "Variational" not in (a, b):
+                    yield a, b, qa, qb, self.usable(qa, qb)
+                    continue
+                at = slow["at"]
+                if self.used.get((asset, a, b)) == at:
+                    yield a, b, qa, qb, "WAITING"
+                    continue
+                self.used[(asset, a, b)] = at
+                near = min(self.past[(asset, b if a == "Variational" else a)], key=lambda x: abs(x["at"] - at))
+                qa, qb = (qa, near) if a == "Variational" else (near, qb)
+                yield a, b, qa, qb, self.usable(qa, qb, True)
 
     def normal(self, ts, key):
         """(base, sigma) from EARLIER observations only, refreshed every few minutes."""
@@ -531,10 +485,10 @@ class Desk:
                 if bad != "WAITING":
                     self.why[(asset, a, b)] = bad
                 continue
-            self.watch(asset, a, b, qa, qb, rows)
             gap = (qb["mid"] / qa["mid"] - 1) * 1e4
             n = self.normal(ts, (asset, a, b))
-            self.record(ts, asset, a, b, gap)
+            if self.record(ts, asset, a, b, gap):
+                self.watch(ts, asset, a, b, qa, qb, rows, gap)
             if n is None:
                 self.why[(asset, a, b)] = "LEARNING"
                 continue
@@ -553,20 +507,22 @@ class Desk:
                     if e["repay_h"] <= c["fund_repay_h"]:
                         found.append(("FUNDING", e))
                 for why, e in found:
-                    if e and e["net"] >= c["min_net_bps"] and (best is None or e["net"] > best["edge"]["net"]):
+                    if e and e["net"] >= self.need(why) and (best is None or e["net"] > best["edge"]["net"]):
                         best = dict(asset=asset, why=why, long=lo, short=hi, base=base, dev=sign * dev, edge=e,
                                     rate=rate if why == "FUNDING" else None, at=ts)
         return best
 
-    def watch(self, asset, a, b, qa, qb, rows):
-        """Report only: how long today's funding difference needs to repay a full round trip."""
-        if qa["funding"] is None or qb["funding"] is None:
-            return
-        lo, hi, ql, qh = (a, b, qa, qb) if qb["funding"] >= qa["funding"] else (b, a, qb, qa)
-        hourly = (qh["funding"] - ql["funding"]) * 1e4
-        cost = ((ql["buy"] - ql["sell"]) / ql["mid"] + (qh["buy"] - qh["sell"]) / qh["mid"]) * 1e4 \
+    def need(self, why):
+        return self.cfg["fund_min_net_bps" if why == "FUNDING" else "min_net_bps"]
+
+    def watch(self, ts, asset, a, b, qa, qb, rows, gap):
+        """Kept with every sample: the gap, the full round-trip cost and the funding difference."""
+        cost = ((qa["buy"] - qa["sell"]) / qa["mid"] + (qb["buy"] - qb["sell"]) / qb["mid"]) * 1e4 \
             + 2 * (rows[a]["fee"] + rows[b]["fee"]) + 4 * self.cfg["slip_bps"]
-        self.radar["%s|%s|%s" % (asset, a, b)] = [lo, hi, hourly, cost]
+        hourly = None if qa["funding"] is None or qb["funding"] is None else (qb["funding"] - qa["funding"]) * 1e4
+        self.new.append((ts, asset, a, b, gap, cost))
+        if hourly is not None:
+            self.radar["%s|%s|%s" % (asset, a, b)] = [a, b, hourly, cost] if hourly >= 0 else [b, a, -hourly, cost]
 
     def blocked(self, sig):
         margin = self.cfg["leg_usd"] / self.cfg["leverage"]
@@ -591,7 +547,7 @@ class Desk:
         ra, rb = rows[sig["long"]], rows[sig["short"]]
         bad = self.usable(qa, qb, "Variational" in (sig["long"], sig["short"]))
         e = None if bad else self.edge(qa, qb, ra["fee"], rb["fee"], sig["base"], sig["rate"])
-        if not e or e["net"] < c["min_net_bps"] or e.get("repay_h", 0) > c["fund_repay_h"] \
+        if not e or e["net"] < self.need(sig["why"]) or e.get("repay_h", 0) > c["fund_repay_h"] \
                 or sig["why"] == "FUNDING" and e["funding_hourly"] <= 0:
             self.event(ts, "ENTRY_GONE", asset=sig["asset"], long=sig["long"], short=sig["short"])
             return False
@@ -680,8 +636,10 @@ class Desk:
 
 # ---- storage ----
 SCHEMA = """
-create table if not exists obs(ts real, asset text, venue text, mid real, sell real, buy real, idx real, funding real, at real, tradable integer);
-create index if not exists obs_ts on obs(ts);
+create table if not exists gaps(ts real, asset text, a text, b text, gap real, cost real);
+create index if not exists gaps_ts on gaps(ts);
+create table if not exists rates(hour integer, asset text, venue text, rate real, primary key(hour, asset, venue));
+create table if not exists beats(ts real primary key);
 create table if not exists events(id integer primary key, ts real, kind text, data text);
 create table if not exists kv(k text primary key, v text);
 """
@@ -693,6 +651,7 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, timeout=20)
         self.db.executescript(SCHEMA)
+        self.pruned, self.saved = 0.0, None
 
     def get(self, k):
         r = self.db.execute("select v from kv where k=?", (k,)).fetchone()
@@ -709,157 +668,234 @@ class Store:
             print("Ayarlar degismis: yeni sanal donem basladi. Eski sonuc dosyada sakli, fiyat gecmisi kullaniliyor.")
             state = None
         d = Desk(cfg, state)
-        last = self.db.execute("select max(ts) from obs").fetchone()[0] or 0
-        rnd, now = {}, None
-
-        def flush():
-            for asset, q in rnd.items():
-                d.learn_rates(now, asset, q)
-                for a, b, qa, qb, bad in d.pairs(asset, q):
-                    if not bad and asset in live:
-                        d.record(now, asset, a, b, (qb["mid"] / qa["mid"] - 1) * 1e4)
-        live = set()
-        for ts, asset, v, mid, sell, buy, idx, fund, at, ok in self.db.execute(
-                "select ts,asset,venue,mid,sell,buy,idx,funding,at,tradable from obs where ts>=? order by ts",
-                (last - want["window_h"] * HOUR,)):
-            if ts != now:
-                flush()
-                rnd, now, live = {}, ts, set()
-            if ok:
-                live.add(asset)
-            rnd.setdefault(asset, {})[v] = dict(mid=mid, sell=sell, buy=buy, index=idx, funding=fund, every=1.0, at=at)
-        flush()
+        last = self.db.execute("select max(ts) from gaps").fetchone()[0] or 0
+        for ts, asset, a, b, gap in self.db.execute("select ts,asset,a,b,gap from gaps where ts>=? order by ts",
+                                                    (last - want["window_h"] * HOUR,)):
+            d.hist.setdefault((asset, a, b), []).append((ts, gap))
+        for hour, asset, v, rate in self.db.execute("select hour,asset,venue,rate from rates where hour>=?",
+                                                    (last // HOUR - want["fund_window_h"],)):
+            d.rates.setdefault((asset, v), {})[hour] = rate
         return d
 
-    def save(self, ts, desk, obs, health):
+    def save(self, ts, desk, health):
         with self.db:
-            self.db.executemany("insert into obs values(?,?,?,?,?,?,?,?,?,?)", obs)
+            self.db.executemany("insert into gaps values(?,?,?,?,?,?)", desk.new)
+            self.db.executemany("insert or replace into rates values(?,?,?,?)", [k + (x,) for k, x in desk.fresh.items()])
+            self.db.execute("insert or replace into beats values(?)", (ts,))
+            if ts - self.pruned > HOUR:
+                self.pruned = ts
+                self.db.execute("delete from gaps where ts<?", (ts - desk.cfg["keep_days"] * 86400,))
             self.db.executemany("insert into events(ts,kind,data) values(?,?,?)",
                                 [(e["ts"], e["kind"], json.dumps(e)) for e in desk.events])
             why = ["|".join(k) + "|" + v for k, v in desk.why.items()]
             for k, v in (("state", desk.s), ("config", desk.cfg), ("heartbeat", dict(ts=ts, pid=os.getpid())),
                          ("health", health), ("why", why), ("radar", desk.radar)):
                 self.db.execute("insert or replace into kv values(?,?)", (k, json.dumps(v)))
+        desk.new, desk.fresh = [], {}
         out, desk.events = desk.events, []
         return out
 
 
+# ---- live prices ----
+class Live:
+    """Listings in the background, pushed prices from the streams, full books on demand."""
+
+    def __init__(self, cfg, get=call, clock=time.time, streams=None):
+        self.cfg, self.get, self.clock = cfg, get, clock
+        self.streams = {v: Stream(v) for v in VENUES if v != "Variational"} if streams is None else streams
+        self.pool = {v: cf.ThreadPoolExecutor(3) for v in VENUES}
+        self.lists, self.read, self.jobs, self.next, self.bad = {}, {}, {}, {}, {}
+        self.wanted, self.universe, self.quotes = {}, [], {}
+
+    def start(self):
+        for v in VENUES:
+            self.jobs[v] = self.pool[v].submit(LISTS[v], self.get)
+            self.next[v] = self.clock() + self.cfg["list_s"]
+        cf.wait(self.jobs.values(), 40)
+        self.collect(self.clock())
+        for s in self.streams.values():
+            s.start()
+
+    def collect(self, now):
+        new = False
+        for v in VENUES:
+            j = self.jobs.get(v)
+            if j and j.done():
+                del self.jobs[v]
+                try:
+                    self.lists[v], self.read[v] = j.result(), now
+                    self.bad.pop(v, None)
+                    new = True
+                except Exception as ex:  # one exchange down must not stop the others
+                    self.bad[v] = type(ex).__name__
+            if v in self.lists and now - self.read[v] > 240:  # its index and funding are too old to use
+                del self.lists[v]
+                new = True
+            if v not in self.jobs and now >= self.next.get(v, 0):
+                self.jobs[v] = self.pool[v].submit(LISTS[v], self.get)
+                self.next[v] = now + self.cfg["quote_s" if v == "Variational" else "list_s"]
+        if new:
+            self.universe = shared(self.lists)
+            self.quotes = {}
+            for a, r in self.lists.get("Variational", {}).items():
+                try:
+                    self.quotes[a] = book("Variational", r, self.cfg["leg_usd"], clock=lambda: now)
+                except (BadData, KeyError, TypeError):
+                    pass
+            for v, s in self.streams.items():  # only grows, so a short outage does not re-subscribe
+                self.wanted.setdefault(v, set()).update(
+                    self.lists[v][a]["market"] for a in self.universe if a in self.lists.get(v, {}))
+                s.want(self.wanted[v])
+
+    def tick(self):
+        """(lists, problems, {asset: {venue: quote}}) as of now."""
+        now = self.clock()
+        self.collect(now)
+        bad, books = dict(self.bad), {}
+        up = {}
+        for v, s in self.streams.items():
+            if now - s.alive < 25:
+                up[v] = s.top
+            else:
+                bad[v + " akis"] = s.error or "baglaniyor"
+        for a in self.universe:
+            q = {}
+            for v, rows in self.lists.items():
+                if a not in rows:
+                    continue
+                if v == "Variational":
+                    x = self.quotes.get(a)
+                    x = x if x and now - x["at"] < 150 else None
+                else:
+                    top = up.get(v, {}).get(rows[a]["market"])
+                    x = top and best(rows[a], top, now)
+                if x:
+                    q[v] = x
+            if q:
+                books[a] = q
+        return self.lists, bad, books
+
+    def depth(self, asset, venues, lists):
+        """Full books read now, at the same time; None unless every one is good.
+        Extended rebuilds its public full book only once a minute (measured 2026-12-24: up to 57 s old,
+        5-17 bps off), so there the PRICE is the pushed one and the book only gives the cost of the size."""
+        jobs = {v: self.pool[v].submit(book, v, lists[v][asset], self.cfg["leg_usd"], self.get, self.clock)
+                for v in venues if asset in lists.get(v, {})}
+        try:
+            out = {v: jobs[v].result() for v in venues}
+            if "Extended" in out:
+                s, now = self.streams["Extended"], self.clock()
+                r = lists["Extended"][asset]
+                live = best(r, s.top[r["market"]], now) if now - s.alive < 25 else None
+                out["Extended"] = widen(live, out["Extended"])
+            return out
+        except Exception:
+            return None
+
+
 # ---- one round ----
-class Reader:
-    def __init__(self, get=call, clock=time.time):
-        self.get, self.clock = get, clock
-        self.pool = {v: cf.ThreadPoolExecutor(4) for v in VENUES}
-
-    def lists(self):
-        jobs = {v: self.pool[v].submit(LISTS[v], self.get) for v in VENUES}
-        out, bad = {}, {}
-        for v, j in jobs.items():
-            try:
-                out[v] = j.result()
-            except Exception as ex:  # one exchange down must not stop the others
-                bad[v] = type(ex).__name__
-        return out, bad
-
-    def books(self, want, lists, usd):
-        """want: [(venue, asset)] -> ({asset: {venue: book}}, {venue: failures})"""
-        jobs = [(v, a, self.pool[v].submit(book, v, lists[v][a], usd, self.get, self.clock)) for v, a in want]
-        out, bad = {}, {}
-        for v, a, j in jobs:
-            try:
-                out.setdefault(a, {})[v] = j.result()
-            except Exception as ex:
-                bad.setdefault(v, {}).setdefault(str(ex) if isinstance(ex, BadData) else type(ex).__name__, []).append(a)
-        return out, bad
-
-
 def is_crypto(asset, lists):
     known = [r[asset]["crypto"] for r in lists.values() if asset in r and r[asset]["crypto"] is not None]
     return bool(known) and all(known)
 
 
-def step(store, desk, reader):
-    c, clock = desk.cfg, reader.clock
-    lists, down = reader.lists()
+def step(store, desk, live):
+    c, clock, s = desk.cfg, live.clock, desk.s
+    lists, down, books = live.tick()
     ts = clock()
-    s = desk.s
     s["started"] = s["started"] or ts
-    if len(lists) >= 4 and (not s["universe"] or ts - s["universe_at"] > 24 * HOUR):
-        s["universe"], s["universe_at"] = choose(lists, c["universe"], c["by_funding"], c["min_volume"], c["lighter_cap"]), ts
-        desk.why, desk.radar = {}, {}
-    assets = list(dict.fromkeys([p["asset"] for p in s["pos"] + s["pending"]] + s["universe"]))
-    books, bad = reader.books([(v, a) for a in assets for v in VENUES if a in lists.get(v, {})], lists, c["leg_usd"])
-    ts = clock()
-    signals, obs, matched = [], [], {}
-    for a in assets:
-        hours = lists.get("QFEX", {}).get(a, {}).get("hours")
+    signals, matched = [], {}
+    for a, q in books.items():
+        rows = {v: r[a] for v, r in lists.items() if a in r}
+        hours = rows.get("QFEX", {}).get("hours")
+        if not hours and rows.get("Lighter", {}).get("us"):  # a US stock that QFEX does not list
+            hours = lists.get("QFEX", {}).get("AAPL", {}).get("hours")
         tradable = is_crypto(a, lists) or session_open(hours, ts)
-        q = books.get(a, {})
-        obs += [(ts, a, v, x["mid"], x["sell"], x["buy"], x["index"], x["funding"], x["at"], int(tradable)) for v, x in q.items()]
-        sig = desk.scan(ts, a, q, {v: r[a] for v, r in lists.items() if a in r}, tradable)
+        sig = desk.scan(ts, a, q, rows, tradable)
         matched[a] = desk.matched
         if sig:
             signals.append(sig)
 
-    def pair(asset, long, short):
-        """This round's comparable books of a pair, whichever way round it was compared."""
-        m = matched.get(asset, {})
-        if m.get((long, short)):
-            return m[(long, short)]
-        return m[(short, long)][::-1] if m.get((short, long)) else None
+    def pair(x):
+        """This round's comparable prices of a pair, whichever way round it was compared."""
+        m = matched.get(x["asset"], {})
+        if m.get((x["long"], x["short"])):
+            return m[(x["long"], x["short"])]
+        return m[(x["short"], x["long"])][::-1] if m.get((x["short"], x["long"])) else None
 
     def slow(x):
         return "Variational" in (x["long"], x["short"])
 
-    def again(x):
-        """A second, later pair of books (not possible for Variational, which has to wait)."""
-        got, _ = reader.books([(x["long"], x["asset"]), (x["short"], x["asset"])], lists, c["leg_usd"])
-        got = got.get(x["asset"], {})
-        return (got[x["long"]], got[x["short"]]) if len(got) == 2 else None
+    def fill(x, now):
+        """Executable prices for a paper fill: full books read after the decision."""
+        legs = (x["long"], x["short"])
+        full = live.depth(x["asset"], [v for v in legs if v != "Variational"], lists)
+        if not full:
+            return None
+        if not slow(x):
+            return full[legs[0]], full[legs[1]]
+        return tuple(q if v == "Variational" else widen(q, full[v]) for v, q in zip(legs, now))
 
     def later(q, after):
         """Both prices were made after the decision."""
         return q and min(q[0]["at"], q[1]["at"]) > after
 
-    def rows(asset):
-        return {v: r[asset] for v, r in lists.items() if asset in r}
+    def enter(sig, now):
+        f, key = fill(sig, now), (sig["asset"], sig["long"], sig["short"])
+        desk.last_check = clock()
+        if not f:
+            desk.event(clock(), "NO_BOOK", asset=key[0], long=key[1], short=key[2])
+        if not f or not desk.open(clock(), sig, *f, {v: r[sig["asset"]] for v, r in lists.items() if sig["asset"] in r}):
+            desk.cool[key] = clock() + c["cool_s"]
 
     for p in list(s["pos"]):
-        q = books.get(p["asset"], {})
+        q, now = books.get(p["asset"], {}), pair(p)
         desk.accrue(ts, p, q.get(p["long"]), q.get(p["short"]))
-        now = pair(p["asset"], p["long"], p["short"])
-        if p["exit"]:
-            if later(now, p["exit"][1]):
-                desk.close(ts, p, *now, p["exit"][0])
+        if slow(p):
+            if now and p["exit"] and later(now, p["exit"][1]):
+                f = fill(p, now)
+                reason = f and desk.exit_reason(ts, p, *f)
+                if reason:
+                    desk.close(ts, p, *f, reason)
+                elif f:
+                    p["exit"] = None  # the next quote was not good enough to accept
+            elif now and not p["exit"]:
+                reason = desk.exit_reason(ts, p, *now)
+                p["exit"] = [reason, ts] if reason else None
             continue
-        reason = now and desk.exit_reason(ts, p, *now)
-        if reason and slow(p):
-            p["exit"] = [reason, ts]
-        elif reason:
-            now = again(p)
-            if now:
-                desk.close(clock(), p, *now, reason)
+        if ts < desk.cool.get(p["asset"], 0) or now and not desk.exit_reason(ts, p, *now):
+            continue
+        f = fill(p, now)  # a reason to leave, or no pushed price for this pair
+        desk.cool[p["asset"]] = ts + c["check_s" if now else "blind_s"]
+        reason = f and desk.exit_reason(clock(), p, *f)
+        if reason:
+            desk.close(clock(), p, *f, reason)
     for sig in list(s["pending"]):
-        now = pair(sig["asset"], sig["long"], sig["short"])
-        if later(now, sig["at"]) or ts - sig["at"] > c["wait_s"]:
+        now = pair(sig)
+        ready = later(now, sig["at"])
+        if ready or ts - sig["at"] > c["wait_s"]:
             s["pending"].remove(sig)
-            if later(now, sig["at"]) and not desk.blocked(sig):
-                desk.open(ts, sig, *now, rows(sig["asset"]))
+            if ready and not desk.blocked(sig):
+                enter(sig, now)
     for sig in sorted(signals, key=lambda x: -x["edge"]["net"]):
+        key = (sig["asset"], sig["long"], sig["short"])
         stop = desk.blocked(sig) or (any(x["asset"] == sig["asset"] for x in s["pending"]) and "PENDING")
         if stop:
-            key = (sig["why"], sig["asset"], sig["long"], sig["short"])
-            if desk.skipped.get(key) != stop:  # once, not every minute
-                desk.skipped[key] = stop
+            if desk.skipped.get(key + (sig["why"],)) != stop:  # once, not every round
+                desk.skipped[key + (sig["why"],)] = stop
                 desk.event(ts, "SKIPPED", reason=stop, **{k: sig[k] for k in ("why", "asset", "long", "short")})
+        elif ts < desk.cool.get(key, 0):
+            continue
         elif slow(sig):
             s["pending"].append(sig)
-        else:
-            now = again(sig)
-            if now:
-                desk.open(clock(), sig, *now, rows(sig["asset"]))
-    count = {v: sum(v in q for q in books.values()) for v in VENUES}
-    health = dict(down=down, books=count, failed={v: {k: len(x) for k, x in b.items()} for v, b in bad.items()})
-    return health, store.save(ts, desk, obs, health)
+        elif clock() - desk.last_check >= c["check_s"]:  # keeps the full-book reads far below the limits
+            enter(sig, None)
+    desk.why = {k: v for k, v in desk.why.items() if k[1] in books.get(k[0], {}) and k[2] in books.get(k[0], {})}
+    health = dict(down=down, books={v: sum(v in q for q in books.values()) for v in VENUES}, assets=len(live.universe))
+    if desk.events or ts - (store.saved or 0) >= c["save_s"]:
+        store.saved = ts
+        return health, store.save(ts, desk, health)
+    return health, []
 
 
 # ---- report ----
@@ -868,7 +904,7 @@ def report(store):
     if not st:
         return "Henuz kayit yok."
     now, health, why = time.time(), store.get("health"), [w.split("|") for w in store.get("why") or []]
-    ts = [r[0] for r in store.db.execute("select distinct ts from obs order by ts")]
+    ts = [r[0] for r in store.db.execute("select ts from beats order by ts")]
     done, cash = st["closed"], sum(st["cash"].values())
     ts = [t for t in ts if t >= (st["started"] or 0) - 60] or ts
     days = (ts[-1] - ts[0]) / 86400 if ts else 0.0
@@ -878,13 +914,17 @@ def report(store):
     out = ["PAPER - simule sonuc. Fiyatlar gercek, islemler sahte; gercek emir yok.",
            "Son kayit %.0f dk once | sanal bakiye %.2f $ | kapanan islem %d%s" % (
                (now - ts[-1]) / 60 if ts else 0, cash, len(done), " | DURDURULDU (zarar siniri)" if st["halted"] else ""),
-           "Okunan defter: " + ", ".join("%s %d" % x for x in health["books"].items())]
+           "Izlenen urun: %d (en az 2 borsada) | canli fiyat: %s" % (
+               health["assets"], ", ".join("%s %d" % x for x in health["books"].items()))]
     if health["down"]:
         out.append("Okunamayan borsa: " + ", ".join("%s (%s)" % x for x in health["down"].items()))
     label = dict(OK="hazir", LEARNING="normal farki ogreniyor", INDEX_MISMATCH="endeks uyusmuyor, elendi",
                  SESSION="borsa seansi kapali", UNSYNCED="okumalar ayni ana denk gelmedi", NO_INDEX="endeks yok")
     out.append("Ciftler: " + ", ".join("%s %d" % (label.get(k, k), n) for k, n in sorted(
         {k: sum(w[3] == k for w in why) for k in {w[3] for w in why}}.items(), key=lambda x: -x[1])))
+    seen = dict(store.db.execute("select kind,count(*) from events where ts>=? group by kind", (st["started"] or 0,)))
+    out.append("Yakalanan fark: %d acildi, %d ikinci okumada kaybolmustu, %d icin tam defter yetmedi" % (
+        seen.get("OPEN", 0), seen.get("ENTRY_GONE", 0), seen.get("NO_BOOK", 0) + seen.get("SIZE_IMPOSSIBLE", 0)))
     for why, name in (("GAP", "Fiyat farki"), ("FUNDING", "Fonlama")):
         t = [x for x in done if x["why"] == why]
         out.append("%-12s kapanan %d, karli %d | fiyat %+.2f, fonlama %+.2f, komisyon -%.2f | net %+.2f $" % (
@@ -930,34 +970,37 @@ def run(store, minutes=None):
     beat = store.get("heartbeat")
     if beat and beat["pid"] != os.getpid() and time.time() - beat["ts"] < 90:
         raise SystemExit("Bu dosyada calisan bir kayit var (ya da az once kapandi). 2 dakika sonra tekrar dene.")
-    desk, reader = store.desk(), Reader()
+    desk = store.desk()
+    live = Live(desk.cfg)
+    live.start()
     end = None if minutes is None else time.time() + minutes * 60
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # a server stop is a clean stop
     try:
-        loop(store, desk, reader, end)
+        loop(store, desk, live, end)
     finally:
         with store.db:
             store.db.execute("delete from kv where k='heartbeat'")
 
 
-def loop(store, desk, reader, end):
-    while True:
+def loop(store, desk, live, end):
+    said = 0.0
+    while end is None or time.time() < end:
         t0 = time.time()
-        health, events = step(store, desk, reader)
-        print("%s defter: %s | hazir cift %d | acik %d | bakiye %.2f $%s" % (
-            time.strftime("%H:%M:%S"), " ".join("%s %d" % x for x in health["books"].items()),
-            sum(v == "OK" for v in desk.why.values()), len(desk.s["pos"]), desk.total(),
-            " | okunamadi: " + ", ".join(health["down"]) if health["down"] else ""), flush=True)
+        health, events = step(store, desk, live)
         for e in events:
-            print("  PAPER", json.dumps(e), flush=True)
-        if end is not None and time.time() + desk.cfg["poll_s"] > end:
-            return
-        time.sleep(max(5, desk.cfg["poll_s"] - (time.time() - t0)))
+            print(time.strftime("%H:%M:%S"), "PAPER", json.dumps(e), flush=True)
+        if t0 - said >= 60:
+            said = t0
+            print("%s urun %d | canli: %s | hazir cift %d | acik %d | bakiye %.2f $%s" % (
+                time.strftime("%H:%M:%S"), health["assets"], " ".join("%s %d" % x for x in health["books"].items()),
+                sum(v == "OK" for v in desk.why.values()), len(desk.s["pos"]), desk.total(),
+                " | sorun: " + ", ".join("%s (%s)" % x for x in health["down"].items()) if health["down"] else ""), flush=True)
+        time.sleep(max(0.2, desk.cfg["tick_s"] - (time.time() - t0)))
 
 
 def main(argv=None):
-    a = argparse.ArgumentParser(description="7 borsa fonlama + fiyat farki - PAPER")
-    a.add_argument("command", choices=("run", "once", "status"))
+    a = argparse.ArgumentParser(description="5 borsa fonlama + fiyat farki - PAPER")
+    a.add_argument("command", choices=("run", "status"))
     a.add_argument("--db", default=DEFAULT_DB)
     a.add_argument("--minutes", type=float)
     o = a.parse_args(argv)
@@ -968,7 +1011,7 @@ def main(argv=None):
     if o.command == "status":
         print(report(store))
     else:
-        run(store, 0 if o.command == "once" else o.minutes)
+        run(store, o.minutes)
 
 
 if __name__ == "__main__":
