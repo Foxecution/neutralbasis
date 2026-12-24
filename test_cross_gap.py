@@ -435,6 +435,7 @@ class RoundTests(unittest.TestCase):
 
         def __init__(self):
             self.t, self.gap, self.i, self.full = T0, 0.0, 0, None
+            self.waits, self.after = 0, []  # what each delay changes, in turn
 
         def clock(self):
             return self.t
@@ -447,9 +448,15 @@ class RoundTests(unittest.TestCase):
             self.i += 1
             return self.rows, self.other, {"X": self.quotes(self.gap + (-1) ** self.i * 0.5)}
 
-        def depth(self, asset, venues, lists):
+        def wait(self, seconds):
+            self.t += seconds
+            self.waits += 1
+
+        def depth(self, asset, venues, lists, partial=False):
             x = self.quotes(self.gap if self.full is None else self.full)
-            return {v: x[v] for v in venues}
+            if self.waits and self.after:
+                x.update(self.after[min(self.waits, len(self.after)) - 1])
+            return {v: x[v] for v in venues if x[v]}
 
     def test_entry_restart_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -526,6 +533,97 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(cg.step(s, d, r)[1], [])  # rests before asking for the books again
         self.assertEqual(d.s["pos"], [])
         s.db.close()
+
+    def ready(self, live=None):
+        s, r = cg.Store(":memory:"), live or self.Live()
+        self.addCleanup(s.db.close)
+        d = s.desk(CFG)
+        for _ in range(30):
+            cg.step(s, d, r)
+            r.t += 60
+        r.gap = 60
+        return s, d, r
+
+    def test_fill_is_at_the_late_price(self):
+        s, d, r = self.ready()
+        r.after = [{A: q(r.t, 100.031 * 1.0002)}]  # 2 bps worse after the delay: still within the limit
+        _, ev = cg.step(s, d, r)
+        self.assertEqual([e["kind"] for e in ev], ["OPEN"])
+        self.assertAlmostEqual(ev[0]["lag"], 1.0)
+        self.assertAlmostEqual(ev[0]["shift"], 2.0, delta=0.05)
+        self.assertAlmostEqual(d.s["pos"][0]["pa"], 100.031 * 1.0002 * 1.00015, delta=0.001)
+        self.assertIn("ortalama kayip: 2.0", cg.report(s))
+
+    def test_one_leg_alone_is_closed_at_a_loss(self):
+        s, d, r = self.ready()
+        m = 100.031
+        r.after = [{B: q(r.t, m)}, {A: q(r.t, m * 0.999)}]  # B's price ran away; then A falls 10 bps
+        _, ev = cg.step(s, d, r)
+        self.assertEqual([e["kind"] for e in ev], ["ONE_LEG"])
+        self.assertEqual((ev[0]["filled"], ev[0]["missed"]), (A, B))
+        self.assertEqual(d.s["pos"], [])
+        t = d.s["closed"][0]
+        self.assertEqual(t["reason"], "ONE_LEG")
+        self.assertAlmostEqual(t["net"], -300 * 13 / 1e4, delta=0.01)  # 10 move + 2 spread + 1 slip, no fee on A
+        self.assertAlmostEqual(d.s["cash"][A], 200 + t["net"])
+        self.assertAlmostEqual(d.s["cash"][B], 200)
+        text = cg.report(s)
+        self.assertIn("1 kez tek bacak", text)
+        self.assertIn("en az 40 kapanmis islem (0)", text)
+
+    def test_one_leg_on_the_sold_side_pays_its_fee(self):
+        s, d, r = self.ready()
+        r.after = [{A: q(r.t, 100.031 * 1.001)}]
+        cg.step(s, d, r)
+        t = d.s["closed"][0]
+        self.assertAlmostEqual(t["net"], -300 * 12 / 1e4, delta=0.01)  # 2 spread + 1 slip + 9 fee on B
+        self.assertAlmostEqual(d.s["cash"][B], 200 + t["net"])
+
+    def test_nothing_fills_when_both_prices_ran_away_or_cannot_be_read(self):
+        for after in ({A: q(0, 101.0), B: q(0, 100.0)}, {A: None, B: None}):
+            s, d, r = self.ready()
+            r.after = [after]
+            _, ev = cg.step(s, d, r)
+            self.assertEqual([e["kind"] for e in ev], ["MISSED"])
+            self.assertEqual((d.s["pos"], d.s["closed"], d.total()), ([], [], 1000))
+
+    def test_exit_is_at_the_late_price_and_is_retried(self):
+        s, d, r = self.ready()
+        cg.step(s, d, r)
+        r.t, r.gap, r.waits = r.t + 60, 0, 0
+        r.after = [{B: None}]
+        _, ev = cg.step(s, d, r)
+        self.assertEqual([e["kind"] for e in ev], ["EXIT_RETRY"])
+        self.assertEqual(len(d.s["pos"]), 1)
+        r.t, r.waits = r.t + 60, 0
+        r.after = [{B: q(r.t, 100.033 * 1.002)}]  # 20 bps against us between deciding and filling
+        cg.step(s, d, r)
+        t = d.s["closed"][0]
+        self.assertEqual(t["reason"], "CONVERGED")
+        self.assertAlmostEqual(t["net"], 300 * 25 / 1e4, delta=0.03)  # 45 without the delay
+
+    def test_variational_is_never_left_alone(self):
+        V, X = "Variational", "Extended"
+
+        class Slow(self.Live):
+            rows, other = {V: {"X": {**row(0.0), "step": 1e-9}}, X: {"X": row(3.5)}}, {}
+        s, d, r = self.ready(Slow())
+        cg.step(s, d, r)
+        r.t += 60
+        r.after = [{X: q(r.t, 100.0)}]  # the other exchange fell 60 bps during the delay
+        _, ev = cg.step(s, d, r)
+        self.assertEqual([e["kind"] for e in ev], ["MISSED"])
+        self.assertEqual((d.s["pos"], d.s["closed"]), ([], []))
+
+    def test_rejected_signals_say_why(self):
+        s, d, r = self.ready()
+        r.full = 5
+        self.assertEqual(cg.step(s, d, r)[1][0]["cause"], "GAP_CLOSED")
+        s, d, r = self.ready()
+        wide = {v: q(r.t, x["mid"], half=30.0) for v, x in r.quotes(60).items()}
+        r.depth = lambda *a, **k: wide
+        self.assertEqual(cg.step(s, d, r)[1][0]["cause"], "SIZE_COST")
+        self.assertIn("miktarin masrafi 1", cg.report(s))
 
     def test_no_trading_vocabulary(self):
         for module in (cg, gs):

@@ -35,6 +35,13 @@ Dört komisyon, iki makas ve kayma düşüldükten sonra fiyat farkında en az *
 - **Extended'ın tam defteri bayat:** herkese açık defter dakikada bir yenileniyor (2026-12-24 ölçümü: 57 saniyeye kadar eski, 5-17 baz puan sapma). Fiyat yalnızca canlı akıştan alınır; defterden yalnızca miktarın maliyeti hesaplanır. RFQ pazarlarının defteri göstergedir, alınmaz.
 - **Variational:** fiyatlarını dakikada bir toplu yayımlıyor, her biri 4-63 saniye eski. Diğer borsanın **o andaki** fiyatıyla karşılaştırılır; sahte dolum bir sonraki kotasyonu bekler. Petrol, gaz ve bakır alınmaz: vade ayı yayımlanmıyor.
 
+## Emir gecikmesi ve tek bacak
+- Karar verildikten sonra **1 saniye** beklenir, fiyatlar yeniden okunur ve sahte dolum o geç fiyattan yazılır (okuma süresiyle birlikte gerçekte 1,4-1,9 saniye ölçüldü). 1 saniye bir varsayımdır.
+- **Giriş:** bir bacak, karar fiyatından en çok 2,5 baz puan kötüyse dolar. İkisi de kaçtıysa işlem açılmaz. Yalnız biri dolduysa o bacak 1 saniye sonraki fiyattan kapatılır ve sonucu `ONE_LEG` olarak hesaba yazılır.
+- **Çıkış:** sınır yoktur, geç fiyat ne ise o. Defter okunamazsa yeniden denenir.
+- **Variational:** kotasyonu dakikada bir yayımlandığı için 1 saniyelik değişimi ölçülemez. Önce diğer borsanın bacağı denenir, sonra Variational kotasyonu değişmemiş sayılır; o kotasyonun gerçekte duruyor olacağı UNKNOWN.
+- Elenen farkın nedeni kaydedilir: fark mı kapandı, miktarın masrafı mı yedi.
+
 ## Diğer kurallar
 - **Öğrenme:** her çift için en az 100 kayıt ve 6 saat; fonlama için 12 saat.
 - **Aynı ürün mü:** endeksler 25 baz puandan fazla ayrışırsa elenir (Variational endeks yayımlamadığı için mark fiyatıyla, 200 baz puan).
@@ -53,7 +60,7 @@ Borsa başına 250 $, toplam 1.250 $ sanal bakiye. Bacak başına 200 $ teminat,
 | QFEX | hisse %0,10; endeks ve emtia %0,05 | docs.qfex.com/qfex/fees, kademe 5 |
 
 ## Bilinmeyenler
-- İki bacağın ikinci okumadaki fiyattan dolacağı varsayılır; gerçekte biri dolmayabilir. Variational fiyatı göstergedir; gerçek kotasyon emir anında oluşur.
+- Kısmi dolum, borsanın emri reddetmesi ve bakım durumu denenmiyor. Çıkışta iki bacağın birlikte dolduğu varsayılır. Variational fiyatı göstergedir; gerçek kotasyon emir anında oluşur.
 - Variational'ın en küçük miktar adımı ve pazar başına en yüksek kaldıracı public yanıtta yok (UNKNOWN; `/v1/instruments` ile doğrulanmalı).
 - Fonlama, her borsanın ödeme aralığında yayımlanan son **tahmini** oranla işlenir; gerçekleşmiş ödeme değildir. RISEx'te artı oranı long tarafın ödediği varsayılır; belgesinde açık yazmıyor.
 - Önceki PAPER pilotta (2026-11-10/12) 12 fonlama işleminin hiçbiri kâra geçmedi; masraf fonlamayı aştı. 36 saat şartı bunun için kondu, işe yarayacağı kanıtlanmadı.
